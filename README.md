@@ -33,3 +33,4 @@ python build.py                   # installer (serve Inno Setup 6)
 ```
 
 © 2026 Cesa028 — Licenza MIT. Componenti di terze parti: vedi `licenses/THIRD-PARTY-NOTICES.txt`.
+- **Aggiornamenti**: all'avvio compare una notifica se è uscita una nuova versione (si disattiva in Impostazioni). In Informazioni, «Cerca aggiornamenti» controlla le release di GitHub e, se ce n'è una nuova, la scarica, la verifica e si aggiorna da sola senza passare dal sito. L'archivio non viene toccato.

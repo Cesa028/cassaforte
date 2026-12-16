@@ -269,6 +269,48 @@ for secret in ("frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt
     check(f"segreto non presente in nessun file: {secret[:12]}…", secret.encode() not in blob)
 win.lock()
 
+# 9c) aggiornamenti (rete simulata: i test non contattano GitHub)
+import updater
+from PySide6.QtGui import QDesktopServices
+opened = []
+QDesktopServices.openUrl = staticmethod(lambda u: opened.append(u.toString()) or True)
+settings["theme"] = "light"
+win.restyle()
+win._show_lock()
+from dialogs import UpdateBox
+ab = AboutDialog(win, lambda p: True)
+ab.show()
+box = ab.findChild(UpdateBox)
+updater.check = lambda: None
+box.btn.click()
+check("aggiornamenti: già all'ultima versione", wait(lambda: "già l'ultima versione" in box.msg.text()) and box.btn.isEnabled())
+def boom(): raise updater.UpdateError("Non riesco a contattare GitHub. Controlla la connessione a Internet.")
+updater.check = boom
+box.btn.click()
+check("aggiornamenti: errore di rete comprensibile", wait(lambda: "contattare GitHub" in box.msg.text()) and box.found is None)
+shot(ab, "18-aggiornamenti-errore")
+updater.check = lambda: updater.Update("9.9.9", "Cassaforte-Setup-9.9.9.exe", "https://github.com/Cesa028/cassaforte/releases/download/v9.9.9/Cassaforte-Setup-9.9.9.exe", 1000, "a" * 64, "https://github.com/Cesa028/cassaforte/releases/tag/v9.9.9")
+box.btn.click()
+check("aggiornamenti: nuova versione proposta", wait(lambda: box.found is not None and "9.9.9" in box.btn.text()))
+shot(ab, "19-aggiornamenti-disponibile")
+box.btn.click()
+check("aggiornamenti: da sorgente apre la pagina di GitHub invece di installare", any("releases/tag/v9.9.9" in u for u in opened))
+win._show_lock()
+check("avviso all'avvio attivo di default", settings["check_updates"] is True)
+win._auto_found(None)
+check("nessun avviso se non ci sono novità", not win.toast.isVisible())
+win._auto_found(updater.Update("9.9.9", "Cassaforte-Setup-9.9.9.exe", "x", 1, "a" * 64, "https://github.com/Cesa028/cassaforte/releases/tag/v9.9.9"))
+check("avviso all'avvio: notifica con azione «Aggiorna»", win.toast.isVisible() and "9.9.9" in win.toast._msg.text() and win.toast._btn.text() == "Aggiorna")
+wait(lambda: False, 0.5)
+shot(win, "21-avviso-aggiornamento")
+win.toast.hide()
+ab.close()
+settings["theme"] = "dark"
+win.restyle()
+ab = AboutDialog(win, lambda p: True); ab.show(); shot(ab, "20-informazioni-dark"); ab.close()
+settings["theme"] = "light"
+win.restyle()
+
 # 10) archivio danneggiato
 vault_path = common.VAULT_PATH
 import shutil

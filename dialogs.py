@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget)
+                               QMessageBox, QPlainTextEdit, QProgressBar, QScrollArea, QVBoxLayout, QWidget)
 
+import common
 import icons
 import theme
+import updater
 from generator import generate
 from vault import new_account
 from common import (APP_AUTHOR, APP_NAME, APP_URL, APP_VERSION, APPDATA, AUTOLOCK_CHOICES, CLIP_CHOICES,
@@ -525,8 +527,149 @@ class ChangeMasterDialog(BaseDialog):
         self.ok.setText("Cambia password")
 
 
+class DownloadTask(QThread):
+    """Scarica l'installer fuori dal thread dell'interfaccia."""
+    progress = Signal(int, int)
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, update):
+        super().__init__()
+        self.update = update
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        try:
+            self.done.emit(updater.download(self.update, progress=self.progress.emit, cancelled=lambda: self._cancel))
+        except updater.Cancelled:
+            self.failed.emit("")
+        except updater.UpdateError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:                      # mai un traceback all'utente
+            common.log.exception("aggiornamento")
+            self.failed.emit(f"Aggiornamento non riuscito ({exc}).")
+
+
+class UpdateBox(QFrame):
+    """«Cerca aggiornamenti»: controlla GitHub solo su richiesta e installa la nuova versione senza passare dal sito."""
+
+    def __init__(self, apply_update, found=None):
+        super().__init__()
+        self.apply_update = apply_update
+        self.found = None
+        self.task = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.msg = label("", "small", True)
+        self.msg.setAlignment(Qt.AlignCenter)
+        self.msg.hide()
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.hide()
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn = button("Cerca aggiornamenti", "refresh", tip="Controlla se su GitHub c'è una versione più recente")
+        self.btn.clicked.connect(self._clicked)
+        self.cancel = button("Annulla", name="linkbtn")
+        self.cancel.clicked.connect(lambda: self.task and self.task.cancel())
+        self.cancel.hide()
+        self.notes = button("Novità", name="linkbtn")
+        self.notes.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.found.notes_url if self.found else updater.RELEASES_PAGE)))
+        self.notes.hide()
+        for w in (self.btn, self.notes, self.cancel):
+            row.addWidget(w)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(self.msg)
+        lay.addWidget(self.bar)
+        if isinstance(found, updater.Update):        # (da un clic il segnale passa un bool: va ignorato)
+            self._checked(found)
+
+    def _say(self, text, error=False):
+        self.msg.setObjectName("err" if error else "small")
+        self.msg.style().unpolish(self.msg)
+        self.msg.style().polish(self.msg)
+        self.msg.setText(text)
+        self.msg.setVisible(bool(text))
+        QTimer.singleShot(0, self._grow)
+
+    def _grow(self):
+        """La finestra Informazioni cresce quando compare il messaggio, così niente resta tagliato."""
+        w = self.window()
+        w.setMinimumHeight(0)
+        w.resize(w.width(), max(w.sizeHint().height(), w.minimumSizeHint().height()))
+
+    def _clicked(self):
+        if self.found:
+            return self._install()
+        self.btn.setEnabled(False)
+        self._say("Controllo in corso…")
+        run_bg(updater.check, self._checked, lambda exc: self._failed(str(exc)))
+
+    def _checked(self, upd):
+        self.btn.setEnabled(True)
+        if upd is None:
+            return self._say(f"Hai già l'ultima versione ({APP_VERSION}).")
+        self.found = upd
+        self.notes.show()
+        self.btn.setText(f"Scarica e installa la {upd.version}")
+        self.btn.setIcon(icons.icon("download", "on_accent"))
+        self.btn.setObjectName("primary")
+        self.btn.style().unpolish(self.btn)
+        self.btn.style().polish(self.btn)
+        self._say(f"È disponibile la versione {upd.version} (tu hai la {APP_VERSION}). "
+                  "L'archivio non viene toccato: i tuoi dati restano dove sono.")
+
+    def _failed(self, text):
+        self.btn.setEnabled(True)
+        self._say(text or "Operazione non riuscita.", True)
+
+    def _install(self):
+        folder = updater.install_dir()
+        if folder is None or not updater.can_write(folder):
+            self._say("Da qui non posso aggiornare da solo: apro la pagina di GitHub per scaricare l'installer.", True)
+            QDesktopServices.openUrl(QUrl(self.found.notes_url))
+            return
+        if not confirm(self, "Aggiorna Cassaforte", f"Scarico e installo la versione {self.found.version}.",
+                       "Aggiorna e riavvia", False, "Cassaforte si chiude, si aggiorna e si riapre da sola: dovrai solo "
+                       "reinserire la master password. Le tue password e le impostazioni non vengono modificate."):
+            return
+        self.btn.setEnabled(False)
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.show()
+        self.cancel.show()
+        self._say("Scarico l'aggiornamento…")
+        self.task = DownloadTask(self.found)
+        self.task.progress.connect(self._progress)
+        self.task.done.connect(self._downloaded)
+        self.task.failed.connect(self._dl_failed)
+        self.task.finished.connect(self.task.deleteLater)
+        self.task.start()
+
+    def _progress(self, got, total):
+        self.bar.setValue(int(got * 100 / max(total, 1)))
+        self._say(f"Scarico l'aggiornamento… {got / 1_048_576:.0f} di {total / 1_048_576:.0f} MB")
+
+    def _dl_failed(self, text):
+        self.bar.hide()
+        self.cancel.hide()
+        self._failed(text or "Scaricamento annullato.")
+
+    def _downloaded(self, path):
+        self.bar.setRange(0, 0)
+        self.cancel.hide()
+        self._say("Scaricato e verificato. Avvio l'installazione…")
+        if not self.apply_update(path):
+            self._dl_failed("Non sono riuscito ad avviare l'installer.")
+
+
 class AboutDialog(BaseDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, apply_update=None, found=None):
         super().__init__(parent, f"Informazioni su {APP_NAME}", 440)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 26, 28, 22)
@@ -565,6 +708,9 @@ class AboutDialog(BaseDialog):
         row.addWidget(site)
         row.addStretch(1)
         lay.addLayout(row)
+        lay.addSpacing(4)
+        lay.addWidget(UpdateBox(apply_update or (lambda _p: False), found))
+        lay.addSpacing(4)
         close = button("Chiudi", name="primary")
         close.setDefault(True)
         close.clicked.connect(self.accept)
@@ -625,6 +771,10 @@ class SettingsDialog(BaseDialog):
         self.minlock.setChecked(bool(s["lock_on_minimize"]))
         self.minlock.toggled.connect(lambda v: self._set("lock_on_minimize", v))
         b.addWidget(self.minlock)
+        self.autoupd = QCheckBox("Avvisami quando esce una nuova versione (controlla GitHub all'avvio)")
+        self.autoupd.setChecked(bool(s["check_updates"]))
+        self.autoupd.toggled.connect(lambda v: self._set("check_updates", v))
+        b.addWidget(self.autoupd)
         pr = QHBoxLayout()
         chg = button("Cambia master password…", "key")
         chg.clicked.connect(window.change_master)

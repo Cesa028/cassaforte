@@ -57,8 +57,15 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Aggiornamento automatico dall'app: installazione silenziosa con /RELAUNCH=1, poi riapre Cassaforte
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: Relaunch
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 { Alla disinstallazione l'archivio delle password NON viene cancellato senza chiedere:
   l'utente sceglie se eliminare anche i propri dati (%APPDATA%\Cassaforte). }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

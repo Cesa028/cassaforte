@@ -14,8 +14,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHB
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea,
                                QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
+import common
 import icons
 import theme
+import updater
 from common import APP_NAME, APPDATA, Settings, log, safe_url
 from dialogs import (AboutDialog, AskPasswordDialog, ChangeMasterDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog,
                      ResetDialog, SettingsDialog, confirm, message)
@@ -873,6 +875,7 @@ class Window(QMainWindow):
             lambda *_: self.restyle() if self.settings["theme"] == "system" else None)
         self.restyle()
         self._show_lock()
+        QTimer.singleShot(3000, self._auto_check)       # a finestra già aperta, senza rallentare l'avvio
 
     # ---- tema ----
     def restyle(self):
@@ -1148,8 +1151,29 @@ class Window(QMainWindow):
         if self.vault.unlocked:
             SettingsDialog(self, self).exec()
 
-    def open_about(self):
-        AboutDialog(self).exec()
+    def open_about(self, found=None):
+        AboutDialog(self, self.apply_update, found).exec()
+
+    def _auto_check(self):
+        """All'avvio, se l'utente non l'ha disattivato, controlla in silenzio se c'è una versione nuova."""
+        if not self.settings["check_updates"] or not updater.install_dir():
+            return
+        run_bg(updater.check, self._auto_found, lambda exc: common.log.info("controllo aggiornamenti: %s", exc))
+
+    def _auto_found(self, upd):
+        if upd is not None:
+            self.toast.show_message(f"È disponibile Cassaforte {upd.version}.", "info", "Aggiorna",
+                                    lambda: self.open_about(upd), 15000)
+
+    def apply_update(self, setup):
+        """Chiude l'archivio e avvia l'installer scaricato e verificato; l'installer riapre l'app."""
+        try:
+            updater.launch_installer(setup, updater.install_dir())
+        except updater.UpdateError as exc:
+            common.log.error("avvio aggiornamento: %s", exc)
+            return False
+        QTimer.singleShot(150, self.close)          # closeEvent blocca l'archivio e svuota gli appunti
+        return True
 
     def change_master(self):
         if ChangeMasterDialog(self, self.vault).exec():

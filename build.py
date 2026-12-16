@@ -25,8 +25,9 @@ from common import APP_VERSION  # noqa: E402
 
 BUILD = HERE / "build"
 DIST = HERE / "dist"
+PYI = BUILD / "pyi"          # l'exe compilato va qui: dist\Cassaforte può essere in uso e non va toccato
 SOURCES = ("Cassaforte.pyw", "ui.py", "common.py", "widgets.py", "dialogs.py", "theme.py", "icons.py", "vault.py",
-           "generator.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
+           "generator.py", "updater.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
 
 
 def make_icon(path: Path):
@@ -79,7 +80,7 @@ def find_iscc():
 def pyinstaller(ico: Path, ver: Path):
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
             "--name", "Cassaforte", "--icon", str(ico), "--version-file", str(ver), "--paths", str(HERE),
-            "--distpath", str(DIST), "--workpath", str(BUILD / "work"), "--specpath", str(BUILD)]
+            "--distpath", str(PYI), "--workpath", str(BUILD / "work"), "--specpath", str(BUILD)]
     for m in ("tkinter", "unittest", "pydoc", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtPdf", "PySide6.QtOpenGL",
               "PySide6.QtWebEngineCore", "PySide6.QtMultimedia", "PySide6.Qt3DCore", "PySide6.QtNetwork"):
         args += ["--exclude-module", m]
@@ -97,7 +98,7 @@ def main():
     pyinstaller(ico, ver)
     pkg = BUILD / "package"
     shutil.rmtree(pkg, ignore_errors=True)
-    shutil.copytree(DIST / "Cassaforte", pkg)
+    shutil.copytree(PYI / "Cassaforte", pkg)
     shutil.copy2(HERE / "LICENSE.txt", pkg / "LICENSE.txt")
     shutil.copytree(HERE / "licenses", pkg / "licenses")
     # sorgente dell'app: permette di ricompilarla con un'altra versione di Qt (LGPL v3, sez. 4)
