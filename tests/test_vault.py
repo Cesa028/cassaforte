@@ -196,3 +196,17 @@ def test_v1_vault_is_upgraded(tmp_path):
     assert w.entries[0]["title"] == "Vecchia" and not w.has_recovery_wrap()
     rk = w.new_recovery_key()
     z = Vault(str(path)); z.reset_with_recovery(rk, "nuova-master-lunga-7"); assert z.entries[0]["title"] == "Vecchia"
+
+
+def test_icons_are_encrypted_and_roundtrip(tmp_path):
+    v = mk(tmp_path); v.create("pw-icone-lunga-1")
+    v.icons["google.com"] = dict(png="iVBORw0KGgoAAAANSUhEUg", t=1)
+    v.save()
+    raw = open(v.path, "rb").read()
+    assert b"google" not in raw and b"iVBOR" not in raw
+    w = mk(tmp_path); w.unlock("pw-icone-lunga-1")
+    assert w.icons["google.com"]["png"].startswith("iVBOR")
+    w.lock()
+    assert w.icons == {}
+    z = mk(tmp_path); z.reset_with_recovery(v.recovery_key, "nuova-master-lunga-5")
+    assert z.icons["google.com"]["t"] == 1

@@ -123,6 +123,7 @@ class Vault:
         self.path = path
         self.entries: list[dict] = []
         self.recovery_key: str | None = None
+        self.icons: dict = {}                 # dominio -> {png: base64, t: quando}; cifrate come tutto il resto
         self.upgraded = False                 # True se l'archivio era del formato 1 ed è stato convertito
         self._dk: bytes | None = None
         self._mkdf: dict | None = None        # parametri scrypt della master (con salt)
@@ -200,7 +201,8 @@ class Vault:
         try:
             plain = AESGCM(dk).decrypt(base64.b64decode(doc["nonce"]), base64.b64decode(doc["data"]), AAD_DATA)
             payload = json.loads(plain.decode("utf-8"))
-            return payload["entries"], payload.get("recovery_key")
+            icons = payload.get("icons")
+            return payload["entries"], payload.get("recovery_key"), icons if isinstance(icons, dict) else {}
         except (InvalidTag, KeyError, ValueError, TypeError, binascii.Error) as exc:
             raise CorruptVault("Il contenuto dell'archivio è danneggiato.") from exc
 
@@ -222,8 +224,8 @@ class Vault:
             dk = AESGCM(kek).decrypt(nonce, data, AAD_MASTER)
         except InvalidTag as exc:
             raise WrongPassword("Master password errata.") from exc
-        entries, rk = self._load_payload(doc, dk)
-        self.entries, self.recovery_key = entries, rk
+        entries, rk, icons = self._load_payload(doc, dk)
+        self.entries, self.recovery_key, self.icons = entries, rk, icons
         self._mkdf, self._mkek, self._dk = dict(m["kdf"]), kek, dk
         self._mwrap, self._rwrap = m, doc["wraps"].get("recovery")
         if any([migrate(e) for e in self.entries]):        # voci create da una versione precedente
@@ -272,8 +274,8 @@ class Vault:
             dk = AESGCM(_derive(norm, salt, n, r, p)).decrypt(nonce, data, AAD_RECOVERY)
         except InvalidTag as exc:
             raise WrongRecoveryKey("Chiave di recupero non corretta.") from exc
-        entries, rk = self._load_payload(doc, dk)
-        self.entries, self.recovery_key = entries, rk
+        entries, rk, icons = self._load_payload(doc, dk)
+        self.entries, self.recovery_key, self.icons = entries, rk, icons
         for e in self.entries:
             migrate(e)
         self._rotate(new_master=new_master)
@@ -282,6 +284,7 @@ class Vault:
         self._dk = self._mkek = self._mwrap = self._rwrap = None
         self.recovery_key = None
         self.entries = []
+        self.icons = {}
 
     def verify(self, master: str) -> bool:
         salt = base64.b64decode(self._mkdf["salt"])
@@ -300,7 +303,7 @@ class Vault:
         if not self.unlocked:
             raise VaultError("Archivio bloccato.")
         nonce = os.urandom(12)
-        plain = json.dumps({"entries": self.entries, "recovery_key": self.recovery_key},
+        plain = json.dumps({"entries": self.entries, "recovery_key": self.recovery_key, "icons": self.icons},
                            ensure_ascii=False).encode("utf-8")
         wraps = dict(master=self._mwrap)
         if self._rwrap:

@@ -4,7 +4,7 @@
 - **Cifratura**: AES-256-GCM (autenticata: qualsiasi modifica al file viene rilevata).
 - **Chiavi** (formato 2): una chiave dati casuale da 256 bit cifra l'archivio (AES-256-GCM). Questa chiave è a sua volta cifrata due volte: con la master password e con la chiave di recupero (scrypt N=2^16, r=8, p=1, salt casuale da 16 byte ciascuna). Né la master password né la chiave dati sono mai scritte su disco. Cambiando la master la chiave dati viene rigenerata, quindi una vecchia copia del file non apre i dati attuali.
 - **Recupero**: la chiave di recupero (150 bit casuali) si vede una volta alla creazione e poi solo reinserendo la master. Non si usa l'email: l'app non ha server e non si connette alla rete, quindi un reset via email non si può fare senza aggiungere un servizio esterno che dovrebbe conoscere i tuoi dati di accesso.
-- **Dati**: tutto resta in `%APPDATA%\Cassaforte`. Nessun account e nessuna connessione automatica: l'app va in rete soltanto per cercare aggiornamenti: quando premi «Cerca aggiornamenti» e, finché non lo disattivi in Impostazioni, una volta all'avvio.
+- **Dati**: tutto resta in `%APPDATA%\Cassaforte`. Nessun account e nessuna connessione automatica: l'app va in rete soltanto per cercare aggiornamenti: quando premi «Cerca aggiornamenti» e, finché non lo disattivi in Impostazioni, una volta all'avvio, e per scaricare le icone dei siti salvati (disattivabile).
 - **Appunti**: le password copiate non entrano nella cronologia di Windows e vengono svuotate dopo 30 s, al blocco e all'uscita.
 - **Blocco**: per inattività e quando la finestra viene ridotta a icona; alla chiusura la chiave in memoria viene scartata.
 
@@ -36,3 +36,10 @@ Apri una segnalazione privata su GitHub (Security > Report a vulnerability) oppu
 - Si accetta solo una release più recente (mai un downgrade), non bozza né pre-release, con un file chiamato esattamente `Cassaforte-Setup-X.Y.Z.exe` all'indirizzo atteso di `github.com/Cesa028/cassaforte`. I reindirizzamenti sono seguiti solo verso HTTPS su host di GitHub.
 - Prima dell'installazione si controllano dimensione e SHA-256 pubblicati da GitHub; un file diverso o incompleto viene scartato.
 - **Limite noto:** l'installer non è firmato digitalmente. La fiducia poggia su HTTPS e sull'account GitHub `Cesa028`: chi ne prendesse il controllo potrebbe pubblicare un aggiornamento malevolo. Proteggi l'account con l'autenticazione a due fattori.
+
+## Icone dei siti (v1.4.0)
+
+- Le icone si scaricano **dal sito stesso** (`https://sito/favicon.ico` o l'icona dichiarata nella pagina), mai da servizi terzi: nessun altro viene a sapere quali siti hai salvato. Il sito che le serve vede una normale visita da parte tua.
+- Solo HTTPS, solo verso indirizzi pubblici: `localhost`, reti private e link-local sono rifiutati, anche dopo un reindirizzamento (un CSV importato potrebbe contenere indirizzi interni). Limiti di dimensione e di tempo.
+- L'immagine viene sempre ridecodificata e ridotta a PNG 64 px da Qt: il file originale non viene mai salvato né eseguito.
+- Le icone stanno **dentro l'archivio cifrato**, non in file separati: su disco non compaiono né i nomi dei siti né le immagini. Si disattivano in Impostazioni.

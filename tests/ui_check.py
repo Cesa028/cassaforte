@@ -91,6 +91,14 @@ rd.close()
 
 
 # 2) voci
+import base64, favicons
+from PySide6.QtGui import QImage, QColor
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+def _fake_png(h):
+    img = QImage(64, 64, QImage.Format_ARGB32); img.fill(QColor("#e8453c") if "google" in h else QColor("#24292f"))
+    ba = QByteArray(); b = QBuffer(ba); b.open(QIODevice.WriteOnly); img.save(b, "PNG"); return bytes(ba)
+fetched = []
+favicons.fetch = lambda h: (fetched.append(h), None if h == "netflix.com" else _fake_png(h))[1]    # rete simulata
 data = [("Gmail personale", "nico@example.com", "Xk9#mP2$vL8qRt4z", "https://mail.google.com", "Web", True, "Account principale"),
         ("GitHub", "Cesa028", "correct-horse-battery-staple", "https://github.com", "Lavoro", False, ""),
         ("Banca Intesa", "12345678", "1234", "https://intesa.it", "Banca", True, "PIN debole di prova"),
@@ -113,6 +121,16 @@ both(lambda: win, "03-elenco-dettaglio")
 row = [i for i in range(win.main.list.count()) if win.main.list.item(i).text() == 'Google'][0]
 win.main.list.setCurrentRow(row)
 check('sottotitolo mostra il numero di account', win.main.list.item(row).data(Qt.UserRole + 1).startswith('3 account'))
+check("icone: scaricate in sottofondo per i siti con indirizzo", wait(lambda: win._icon_task is None and len(vault.icons) >= 4))
+check("icone: un sito senza icona resta con l'iniziale (e non si riprova subito)", vault.icons.get("netflix.com", {}).get("png") == "" and fetched.count("netflix.com") == 1)
+check("icone: www. ignorato e una sola richiesta per sito", "www.google.com" not in vault.icons and fetched.count("google.com") == 1)
+check("icone: pixmap pronta per google.com", win.site_pixmap("google.com") is not None and win.site_pixmap("netflix.com") is None)
+row_g = [i for i in range(win.main.list.count()) if win.main.list.item(i).text() == "Google"][0]
+win.main.list.setCurrentRow(row_g)
+both(lambda: win, "03d-icone-siti")
+v2 = Vault(vault.path); v2.unlock("frase-molto-lunga-123")
+check("icone: salvate nell'archivio cifrato e rilette", v2.icons.get("google.com", {}).get("png", "").startswith("iVBOR"))
+win.main.list.setCurrentRow(0)
 n0 = win.main.list.count()
 win.main.toggle_open(google["id"], True)
 check("la voce con più account si apre come cartella (+3 righe)", win.main.list.count() == n0 + 3 and win.main.list.item(row + 1).data(Qt.UserRole + 3) == google["accounts"][0]["id"])
@@ -265,7 +283,7 @@ for root, _, files in os.walk(home):
         if f.endswith(".csv"):
             continue          # il CSV d'import è un file di prova creato dal test, non dell'app
         blob += open(os.path.join(root, f), "rb").read()
-for secret in ("frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt4z", "Pr1vata-Lunga-2026!", rk, rk.replace("-", ""), "nico@gmail.com"):
+for secret in ("google.com", "github.com", "iVBORw0KGgo", "frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt4z", "Pr1vata-Lunga-2026!", rk, rk.replace("-", ""), "nico@gmail.com"):
     check(f"segreto non presente in nessun file: {secret[:12]}…", secret.encode() not in blob)
 win.lock()
 

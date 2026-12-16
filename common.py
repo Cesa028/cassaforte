@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 APP_NAME = "Cassaforte"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_AUTHOR = "Cesa028"
 APP_URL = "https://github.com/Cesa028/cassaforte"
 APPDATA = os.environ.get("CASSAFORTE_HOME") or os.path.join(
@@ -32,7 +32,7 @@ CLIP_CHOICES = ((15, "15 secondi"), (30, "30 secondi"), (60, "1 minuto"), (0, "M
 class Settings(dict):
     DEFAULTS = dict(theme="system", autolock_min=5, clip_clear_s=30, lock_on_minimize=True, geometry="",
                     gen_length=20, gen_upper=True, gen_lower=True, gen_digits=True, gen_symbols=True,
-                    gen_ambiguous=True, check_updates=True)
+                    gen_ambiguous=True, check_updates=True, show_icons=True)
 
     def __init__(self):
         super().__init__(self.DEFAULTS)

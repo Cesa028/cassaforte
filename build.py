@@ -27,7 +27,7 @@ BUILD = HERE / "build"
 DIST = HERE / "dist"
 PYI = BUILD / "pyi"          # l'exe compilato va qui: dist\Cassaforte può essere in uso e non va toccato
 SOURCES = ("Cassaforte.pyw", "ui.py", "common.py", "widgets.py", "dialogs.py", "theme.py", "icons.py", "vault.py",
-           "generator.py", "updater.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
+           "generator.py", "updater.py", "favicons.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
 
 
 def make_icon(path: Path):

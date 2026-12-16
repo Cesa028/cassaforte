@@ -1,20 +1,22 @@
 """Cassaforte - schermate principali: blocco/creazione, elenco, dettaglio e finestra."""
 from __future__ import annotations
 
+import base64
 import csv
 import os
 import shutil
 import time
 
 import shiboken6
-from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QPen, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter,
-                           QPixmap, QShortcut)
+                           QImage, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea,
                                QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 import common
+import favicons
 import icons
 import theme
 import updater
@@ -35,13 +37,23 @@ def avatar_color(title: str) -> QColor:
     return QColor(AVATARS[sum(ord(c) for c in title) % len(AVATARS)])
 
 
-def avatar_pixmap(title: str, size: int, dpr=2.0) -> QPixmap:
+def avatar_pixmap(title: str, size: int, icon: QPixmap | None = None, dpr=2.0) -> QPixmap:
+    """Iniziale colorata, oppure l'icona del sito su un riquadro bianco (leggibile anche nel tema scuro)."""
     pm = QPixmap(int(size * dpr), int(size * dpr))
     pm.fill(Qt.transparent)
     pm.setDevicePixelRatio(dpr)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
     p.setPen(Qt.NoPen)
+    if icon is not None and not icon.isNull():
+        p.setBrush(QColor("#ffffff"))
+        p.setPen(QPen(QColor(0, 0, 0, 38), 1))
+        p.drawRoundedRect(QRectF(0.5, 0.5, size - 1, size - 1), size * 0.3, size * 0.3)
+        inner = size * 0.62
+        p.drawPixmap(QRectF((size - inner) / 2, (size - inner) / 2, inner, inner), icon, QRectF(icon.rect()))
+        p.end()
+        return pm
     p.setBrush(avatar_color(title))
     p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.3, size * 0.3)
     f = QFont("Segoe UI Variable Display")
@@ -235,13 +247,14 @@ class NavButton(QPushButton):
 # --------------------------------------------------------------------------- #
 # Elenco
 # --------------------------------------------------------------------------- #
-ROLE_ID, ROLE_SUB, ROLE_FAV, ROLE_ACC, ROLE_MULTI, ROLE_OPEN = (Qt.UserRole + i for i in range(6))
+ROLE_ID, ROLE_SUB, ROLE_FAV, ROLE_ACC, ROLE_MULTI, ROLE_OPEN, ROLE_HOST = (Qt.UserRole + i for i in range(7))
 
 
 class EntryDelegate(QStyledItemDelegate):
     """Riga di un sito. I siti con più account si aprono come una cartella: gli account compaiono sotto, rientrati."""
     H, H_CHILD = 62, 46
     toggle = None                      # callback(entry_id), impostata da MainPage
+    site_pm = staticmethod(lambda host: None)      # callback(dominio) -> QPixmap | None
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), self.H_CHILD if index.data(ROLE_ACC) else self.H)
@@ -298,7 +311,7 @@ class EntryDelegate(QStyledItemDelegate):
                        QFontMetrics(f2).elidedText(sub, Qt.ElideRight, int(right - x)))
             p.restore()
             return
-        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), avatar_pixmap(title, 38))
+        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), avatar_pixmap(title, 38, self.site_pm(index.data(ROLE_HOST))))
         x = r.left() + 58
         right = r.right() - (34 if (fav or multi) else 12) - (26 if (fav and multi) else 0)
         p.setFont(f)
@@ -441,7 +454,7 @@ class DetailPanel(QWidget):
         head = QHBoxLayout()
         head.setSpacing(14)
         av = QLabel()
-        av.setPixmap(avatar_pixmap(e["title"], 56))
+        av.setPixmap(avatar_pixmap(e["title"], 56, self.win.site_pixmap(favicons.host_key(e.get("url")))))
         head.addWidget(av)
         tv = QVBoxLayout()
         tv.setSpacing(2)
@@ -594,6 +607,21 @@ class DetailPanel(QWidget):
 # --------------------------------------------------------------------------- #
 # Pagina principale
 # --------------------------------------------------------------------------- #
+class IconTask(QThread):
+    """Scarica le icone fuori dal thread dell'interfaccia; non tocca mai l'archivio (lo fa il thread principale)."""
+    got = Signal(str, object)
+
+    def __init__(self, hosts):
+        super().__init__()
+        self.hosts = hosts
+
+    def run(self):
+        for h in self.hosts:
+            if self.isInterruptionRequested():
+                return
+            self.got.emit(h, favicons.fetch(h))
+
+
 class MainPage(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -636,6 +664,7 @@ class MainPage(QWidget):
         self.list.setObjectName("entries")
         self.delegate = EntryDelegate(self.list)
         self.delegate.toggle = self.toggle_open
+        self.delegate.site_pm = win.site_pixmap
         self.list.setItemDelegate(self.delegate)
         self.open_ids: set[str] = set()                  # siti-cartella aperti
         self.list.installEventFilter(self)
@@ -744,6 +773,7 @@ class MainPage(QWidget):
             it.setData(ROLE_SUB, subtitle(e))
             it.setData(ROLE_FAV, bool(e.get("fav")))
             it.setData(ROLE_MULTI, multi)
+            it.setData(ROLE_HOST, favicons.host_key(e.get("url")))
             it.setData(ROLE_OPEN, bool(opened))
             it.setToolTip(e["title"] + (" (premi la freccia per aprire gli account)" if multi and not opened else ""))
             self.list.addItem(it)
@@ -771,6 +801,7 @@ class MainPage(QWidget):
             self.no_results.show()
         else:
             self.no_results.hide()
+        self.win.refresh_icons()
 
     def toggle_open(self, entry_id, state=None):
         want = (entry_id not in self.open_ids) if state is None else state
@@ -867,6 +898,7 @@ class Window(QMainWindow):
             sc.setContext(Qt.WindowShortcut)
             sc.activated.connect(fn)
 
+        self._icon_pm, self._icon_task, self._icons_changed = {}, None, False
         self.idle = QTimer(self)
         self.idle.timeout.connect(self._check_idle)
         self.idle.start(5000)
@@ -993,6 +1025,9 @@ class Window(QMainWindow):
                 d.reject()
         clear_secret_clipboard(self.settings["clip_clear_s"])
         self.vault.lock()
+        self._icon_pm.clear()
+        if self._icon_task is not None:
+            self._icon_task.requestInterruption()
         self.main.clear()
         self._show_lock()
         self.toast.hide()
@@ -1020,6 +1055,9 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         self.settings["geometry"] = bytes(self.saveGeometry().toBase64()).decode()
         self.settings.save()
+        if self._icon_task is not None:             # niente thread vivi alla chiusura
+            self._icon_task.requestInterruption()
+            self._icon_task.wait(8000)
         clear_secret_clipboard(self.settings["clip_clear_s"])
         self.vault.lock()
         super().closeEvent(e)
@@ -1153,6 +1191,57 @@ class Window(QMainWindow):
 
     def open_about(self, found=None):
         AboutDialog(self, self.apply_update, found).exec()
+
+    # ---- icone dei siti ----
+    def site_pixmap(self, host):
+        """Icona del sito (già scaricata e salvata cifrata nell'archivio), oppure None."""
+        if not host or not self.settings["show_icons"] or not self.vault.unlocked:
+            return None
+        if host in self._icon_pm:
+            return self._icon_pm[host]
+        rec = self.vault.icons.get(host) or {}
+        pm = None
+        if rec.get("png"):
+            img = QImage()
+            if img.loadFromData(base64.b64decode(rec["png"])):
+                pm = QPixmap.fromImage(img)
+        self._icon_pm[host] = pm
+        return pm
+
+    def refresh_icons(self):
+        """Scarica in sottofondo le icone che mancano (una sola volta per sito; i tentativi falliti si ripetono dopo 14 giorni)."""
+        if not self.settings["show_icons"] or not self.vault.unlocked or self._icon_task is not None:
+            return
+        now, todo = time.time(), []
+        for e in self.vault.entries:
+            h = favicons.host_key(e.get("url"))
+            rec = self.vault.icons.get(h) if h else None
+            if h and h not in todo and (rec is None or (not rec.get("png") and now - rec.get("t", 0) > 14 * 86400)):
+                todo.append(h)
+        if not todo:
+            return
+        self._icon_task = task = IconTask(todo[:40])
+        task.got.connect(self._icon_got)
+        task.finished.connect(lambda: self._icons_done(task))
+        task.start()
+
+    def _icon_got(self, host, png):
+        if not self.vault.unlocked:                 # nel frattempo l'archivio è stato bloccato: si scarta tutto
+            return
+        self.vault.icons[host] = dict(png=base64.b64encode(png).decode() if png else "", t=int(time.time()))
+        self._icon_pm.pop(host, None)
+        self._icons_changed = True
+
+    def _icons_done(self, task):
+        self._icon_task = None
+        task.deleteLater()
+        if self._icons_changed and self.vault.unlocked:
+            self._icons_changed = False
+            try:
+                self.vault.save()
+            except (OSError, VaultError) as exc:
+                common.log.error("salvataggio icone: %s", exc)
+            self.main.refresh_list()
 
     def _auto_check(self):
         """All'avvio, se l'utente non l'ha disattivato, controlla in silenzio se c'è una versione nuova."""
