@@ -62,7 +62,7 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url: str, limit: int, timeout=6) -> bytes:
+def _get(url: str, limit: int, timeout=6, truncate=False) -> bytes:
     if not _ok_url(url):
         raise urllib.error.URLError("indirizzo non consentito")
     opener = urllib.request.build_opener(_Redirect)
@@ -70,6 +70,8 @@ def _get(url: str, limit: int, timeout=6) -> bytes:
     with opener.open(req, timeout=timeout) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
+        if truncate:                                   # pagine HTML lunghe: l'icona è dichiarata nell'<head>, all'inizio
+            return data[:limit]
         raise ValueError("file troppo grande")
     return data
 
@@ -110,12 +112,12 @@ def fetch(host: str) -> bytes | None:
         return None
     urls: list[str] = []
     try:
-        page = _get(f"https://{host}/", MAX_HTML)
+        page = _get(f"https://{host}/", MAX_HTML, truncate=True)
         urls = find_icon_urls(page.decode("utf-8", "ignore"), f"https://{host}/")
     except Exception:
         pass
-    urls.append(f"https://{host}/favicon.ico")
-    for u in urls[:4]:
+    urls += [f"https://{host}/favicon.ico", f"https://{host}/apple-touch-icon.png"]
+    for u in urls[:5]:
         try:
             if (png := to_png(_get(u, MAX_IMAGE))):
                 return png
