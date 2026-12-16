@@ -50,3 +50,10 @@ Apri una segnalazione privata su GitHub (Security > Report a vulnerability) oppu
 - La firma RSA PKCS#1 di un valore fisso è sempre uguale: da quella si ricava (HKDF-SHA256) un segreto di 32 byte che avvolge la chiave dati dell'archivio (AES-256-GCM, terzo avvolgimento oltre a master e chiave di recupero). Su disco restano solo il nome pubblico della credenziale, il sale e la chiave dati cifrata. Il segreto sta dentro il contenuto cifrato, per poterlo riavvolgere quando cambi master o chiave di recupero senza ripetere la verifica.
 - Chi ha il tuo PC sbloccato **e** supera la verifica di Windows Hello apre l'archivio: scegli un PIN robusto. Togliere l'opzione cancella la chiave da Windows e ruota la chiave dati: le vecchie copie non si aprono più con quella credenziale.
 - L'archivio resta legato a questo computer: su un altro PC (o dopo un reset del TPM) la credenziale non esiste e si usa la master password o la chiave di recupero.
+
+## Carte (v1.6.0)
+
+- I dati delle carte stanno nel contenuto cifrato dell'archivio, come le password: su disco non compaiono né numeri né PIN.
+- Numero, CVC, PIN e Key6 sono nascosti finché non si preme l'occhio; la copia negli appunti si cancella da sola come per le password. Il numero non è ricercabile.
+- L'esportazione CSV **non include mai le carte**.
+- Cassaforte per Android 1.0.0 conserva i dati delle carte quando salva l'archivio, ma le mostra come voci senza dettagli: la gestione delle carte arriverà anche lì.

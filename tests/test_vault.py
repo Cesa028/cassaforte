@@ -267,3 +267,35 @@ def test_passkey_survives_recovery_reset_and_rotation(tmp_path):
     z.unlock_passkey(secret)
     assert z.verify("nuova-master")
     assert rk != v.recovery_key
+
+
+def test_card_roundtrip_and_encrypted(tmp_path):
+    from vault import new_card, is_card, card_last4
+    v = Vault(str(tmp_path / "c.vault"))
+    v.create("master-1")
+    e = new_entry(kind="card", title="Visa", accounts=[], card=new_card(type="debit", number="4111111111111111", holder="MARIO ROSSI",
+                                                                       expiry="09/28", cvc="123", pin="4821", key6="654321"))
+    v.add(e)
+    raw = open(v.path, "rb").read()
+    for secret in (b"4111111111111111", b"MARIO ROSSI", b"4821", b"654321"):
+        assert secret not in raw
+    w = Vault(v.path)
+    w.unlock("master-1")
+    c = w.entries[0]
+    assert is_card(c) and card_last4(c) == "1111" and c["card"]["pin"] == "4821" and c["card"]["type"] == "debit"
+    assert new_entry(title="x")["kind"] == "login" and not is_card(new_entry(title="x"))
+
+
+def test_passkey_restored_if_wrap_lost(tmp_path):
+    """Un'altra app (Android) può riscrivere il file senza il terzo avvolgimento: Windows lo ripristina."""
+    import json
+    v = _pk_vault(tmp_path)
+    secret = os.urandom(32)
+    v.enable_passkey(os.urandom(32), os.urandom(32), secret)
+    doc = json.load(open(v.path, encoding="utf-8"))
+    del doc["wraps"]["passkey"]
+    json.dump(doc, open(v.path, "w", encoding="utf-8"))
+    assert Vault(v.path).passkey_info() is None
+    Vault(v.path).unlock("master-1")
+    assert Vault(v.path).passkey_info() is not None
+    Vault(v.path).unlock_passkey(secret)

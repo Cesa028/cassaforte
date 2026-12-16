@@ -18,6 +18,7 @@ Gestore di password per Windows: semplice, cifrato e **solo sul tuo computer** (
 ## Sicurezza (in breve)
 - La master password non viene mai salvata, in nessun file. Se la dimentichi puoi riaprire l'archivio con la **chiave di recupero** (mostrata una sola volta alla creazione, da conservare fuori dal PC). Senza né password né chiave i dati **non sono recuperabili**.
 - Puoi sbloccare con **Windows Hello** (impronta, volto o PIN) da Impostazioni: la master password resta valida come alternativa.
+- Sezione **Carte**: carte di credito, di debito e bancomat con numero, intestatario, scadenza, CVC, PIN e Key6 (solo il numero è obbligatorio). Il numero e i codici restano nascosti finché non premi l'occhio e non finiscono mai nell'esportazione CSV.
 - Ogni sito può avere **più account**, ognuno con i suoi **codici di recupero** (si possono segnare come usati).
 - Il file `%APPDATA%\Cassaforte\cassaforte.vault` contiene solo dati cifrati e autenticati: ogni modifica viene rilevata.
 - Dopo una password errata c'è una breve pausa; l'ultima versione valida viene conservata in `cassaforte.vault.bak`.

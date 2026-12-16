@@ -86,12 +86,32 @@ def new_account(**kw) -> dict:
     return a
 
 
+CARD_TYPES = {"credit": "Carta di credito", "debit": "Carta di debito", "bancomat": "Bancomat"}
+CARD_FIELDS = ("type", "bank", "number", "holder", "expiry", "cvc", "key6", "pin")
+
+
+def new_card(**kw) -> dict:
+    """Dati di una carta (credito, debito, bancomat). Tutto è facoltativo tranne il numero, che chiede l'interfaccia."""
+    c = dict(type="credit", bank="", number="", holder="", expiry="", cvc="", key6="", pin="")
+    c.update({k: v for k, v in kw.items() if k in CARD_FIELDS})
+    return c
+
+
+def is_card(e: dict) -> bool:
+    return e.get("kind") == "card" and isinstance(e.get("card"), dict)
+
+
+def card_last4(e: dict) -> str:
+    digits = "".join(ch for ch in str(e.get("card", {}).get("number", "")) if ch.isdigit())
+    return digits[-4:]
+
+
 def new_entry(**kw) -> dict:
     """Una voce (un sito) con uno o più account. `username`/`password` sono accettati per comodità
     e creano il primo account."""
     now = time.time()
     legacy = {k: kw.pop(k) for k in ("username", "password") if k in kw}
-    e = dict(id=uuid.uuid4().hex, title="", url="", notes="", category="", fav=False,
+    e = dict(id=uuid.uuid4().hex, kind="login", title="", url="", notes="", category="", fav=False,
              created=now, modified=now, accounts=[])
     e.update(kw)
     if legacy and not e["accounts"]:
@@ -240,6 +260,9 @@ class Vault:
         self._mkdf, self._mkek, self._dk = dict(m["kdf"]), kek, dk
         self._mwrap, self._rwrap = m, doc["wraps"].get("recovery")
         self._pwrap = doc["wraps"].get("passkey") if pk else None
+        if pk and not self._pwrap:           # file riscritto da un'app che non conosce la passkey (es. Android): la ripristina
+            self._set_dk(dk)
+            self.save()
         if any([migrate(e) for e in self.entries]):        # voci create da una versione precedente
             self.save()
 

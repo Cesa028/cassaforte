@@ -9,9 +9,9 @@ import time
 
 import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import (QPen, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter,
+from PySide6.QtGui import (QLinearGradient, QPen, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter,
                            QImage, QPixmap, QShortcut)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QMenu, QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea,
                                QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -22,10 +22,11 @@ import passkey
 import theme
 import updater
 from common import APP_NAME, APPDATA, Settings, log, safe_url
-from dialogs import (AboutDialog, AskPasswordDialog, ChangeMasterDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog,
+from dialogs import (AboutDialog, AskPasswordDialog, CardDialog, ChangeMasterDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog,
                      ResetDialog, SettingsDialog, confirm, message)
 from theme import P, qcolor
-from vault import CorruptVault, Vault, VaultError, WrongPassword, new_account, new_entry
+from vault import (CARD_TYPES, CorruptVault, Vault, VaultError, WrongPassword, card_last4, is_card, new_account,
+                   new_entry)
 from widgets import (PasswordEdit, StrengthBar, Toast, button, clear_secret_clipboard, copy_secret, icon_button,
                      label, run_bg)
 
@@ -67,8 +68,35 @@ def avatar_pixmap(title: str, size: int, icon: QPixmap | None = None, dpr=2.0) -
     return pm
 
 
+CARD_COLORS = {"credit": ("#2b59c3", "#6a3fd0"), "debit": ("#0f766e", "#14b8a6"), "bancomat": ("#b45309", "#f59e0b")}
+
+
+def card_pixmap(ctype: str, size: int, dpr=2.0) -> QPixmap:
+    """Riquadro colorato col simbolo della carta (un colore per tipo)."""
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.fill(Qt.transparent)
+    pm.setDevicePixelRatio(dpr)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    a, b = CARD_COLORS.get(ctype, CARD_COLORS["credit"])
+    g = QLinearGradient(0, 0, size, size)
+    g.setColorAt(0, QColor(a))
+    g.setColorAt(1, QColor(b))
+    p.setBrush(g)
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.3, size * 0.3)
+    inner = int(size * 0.56)
+    p.drawPixmap(int((size - inner) / 2), int((size - inner) / 2), icons.pixmap("credit-card", "#ffffff", inner, 2.0, dpr))
+    p.end()
+    return pm
+
+
 def subtitle(e):
     """Riga sotto il nome nell'elenco: primo utente e, se ce ne sono più di uno, il numero di account."""
+    if is_card(e):
+        c = e["card"]
+        return " · ".join(x for x in (CARD_TYPES.get(c.get("type"), "Carta"), f"•••• {card_last4(e)}" if card_last4(e) else "",
+                                      c.get("bank", "")) if x)
     acc = e.get("accounts", [])
     if not acc:
         return e.get("url", "")
@@ -255,6 +283,7 @@ class NavButton(QPushButton):
 # Elenco
 # --------------------------------------------------------------------------- #
 ROLE_ID, ROLE_SUB, ROLE_FAV, ROLE_ACC, ROLE_MULTI, ROLE_OPEN, ROLE_HOST = (Qt.UserRole + i for i in range(7))
+ROLE_CARD = Qt.UserRole + 8              # tipo di carta (vuoto per le password)
 
 
 class EntryDelegate(QStyledItemDelegate):
@@ -318,7 +347,9 @@ class EntryDelegate(QStyledItemDelegate):
                        QFontMetrics(f2).elidedText(sub, Qt.ElideRight, int(right - x)))
             p.restore()
             return
-        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), avatar_pixmap(title, 38, self.site_pm(index.data(ROLE_HOST))))
+        ctype = index.data(ROLE_CARD)
+        av = card_pixmap(ctype, 38) if ctype else avatar_pixmap(title, 38, self.site_pm(index.data(ROLE_HOST)))
+        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), av)
         x = r.left() + 58
         right = r.right() - (34 if (fav or multi) else 12) - (26 if (fav and multi) else 0)
         p.setFont(f)
@@ -343,6 +374,66 @@ class EntryDelegate(QStyledItemDelegate):
 # --------------------------------------------------------------------------- #
 # Dettaglio
 # --------------------------------------------------------------------------- #
+class CardFace(QWidget):
+    """Disegno della carta con numero, intestatario e scadenza (numero nascosto finché non si preme l'occhio)."""
+
+    def __init__(self, c, grouped, revealed):
+        super().__init__()
+        self.c, self.grouped, self.revealed = c, grouped, revealed
+        self.setFixedSize(340, 200)
+        self.setAccessibleName("Carta")
+
+    def set_revealed(self, on):
+        self.revealed = on
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        a, b = CARD_COLORS.get(self.c.get("type"), CARD_COLORS["credit"])
+        g = QLinearGradient(0, 0, self.width(), self.height())
+        g.setColorAt(0, QColor(a))
+        g.setColorAt(1, QColor(b))
+        p.setBrush(g)
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 18, 18)
+        white = QColor("#ffffff")
+        soft = QColor(255, 255, 255, 200)
+        f = QFont("Segoe UI Variable Display")
+        f.setPixelSize(13)
+        f.setWeight(QFont.DemiBold)
+        p.setFont(f)
+        p.setPen(soft)
+        p.drawText(QRectF(22, 18, 296, 20), Qt.AlignLeft | Qt.AlignVCenter, CARD_TYPES.get(self.c.get("type"), "Carta").upper())
+        p.drawPixmap(self.width() - 22 - 26, 16, icons.pixmap("credit-card", "#ffffff", 26, 1.8))
+        mono = QFont("Cascadia Mono")
+        mono.setStyleHint(QFont.Monospace)
+        mono.setPixelSize(20)
+        p.setFont(mono)
+        p.setPen(white)
+        digits = self.grouped.replace(" ", "")
+        if self.revealed:
+            shown = self.grouped
+        else:
+            shown = " ".join(("•" * 4 if i + 4 < len(digits) else digits[i:i + 4]) for i in range(0, len(digits), 4))
+        p.drawText(QRectF(22, 78, 296, 32), Qt.AlignLeft | Qt.AlignVCenter, shown or "•••• •••• •••• ••••")
+        f2 = QFont("Segoe UI Variable Display")
+        f2.setPixelSize(10)
+        p.setFont(f2)
+        p.setPen(soft)
+        p.drawText(QRectF(22, 140, 200, 14), Qt.AlignLeft, "INTESTATARIO")
+        p.drawText(QRectF(self.width() - 22 - 80, 140, 80, 14), Qt.AlignRight, "SCADENZA")
+        f3 = QFont("Segoe UI Variable Display")
+        f3.setPixelSize(15)
+        f3.setWeight(QFont.DemiBold)
+        p.setFont(f3)
+        p.setPen(white)
+        holder = QFontMetrics(f3).elidedText((self.c.get("holder") or "").upper(), Qt.ElideRight, 210)
+        p.drawText(QRectF(22, 156, 220, 22), Qt.AlignLeft | Qt.AlignVCenter, holder)
+        p.drawText(QRectF(self.width() - 22 - 80, 156, 80, 22), Qt.AlignRight | Qt.AlignVCenter, self.c.get("expiry") or "")
+        p.end()
+
+
 class DetailPanel(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -461,7 +552,9 @@ class DetailPanel(QWidget):
         head = QHBoxLayout()
         head.setSpacing(14)
         av = QLabel()
-        av.setPixmap(avatar_pixmap(e["title"], 56, self.win.site_pixmap(favicons.host_key(e.get("url")))))
+        card = is_card(e)
+        av.setPixmap(card_pixmap(e["card"].get("type"), 56) if card
+                     else avatar_pixmap(e["title"], 56, self.win.site_pixmap(favicons.host_key(e.get("url")))))
         head.addWidget(av)
         tv = QVBoxLayout()
         tv.setSpacing(2)
@@ -469,7 +562,7 @@ class DetailPanel(QWidget):
         t.setTextFormat(Qt.PlainText)
         t.setWordWrap(True)
         tv.addWidget(t)
-        cat_lbl = label(e.get("category") or "Senza categoria", "small")
+        cat_lbl = label(CARD_TYPES.get(e["card"].get("type"), "Carta") if card else (e.get("category") or "Senza categoria"), "small")
         cat_lbl.setTextFormat(Qt.PlainText)
         tv.addWidget(cat_lbl)
         head.addLayout(tv, 1)
@@ -491,15 +584,17 @@ class DetailPanel(QWidget):
         lay.addLayout(acts)
         lay.addSpacing(4)
 
-        if e.get("url"):
+        if card:
+            self._card_section(lay, e)
+        if e.get("url") and not card:
             op = icon_button("external", "Apri il sito nel browser")
             op.clicked.connect(lambda: self.win.open_url(e["url"]))
             cu = icon_button("copy", "Copia l'indirizzo")
             cu.clicked.connect(lambda: self.win.copy(e["url"], "Indirizzo", secret=False))
             lay.addWidget(self._card(self._row("SITO WEB", self._value(e["url"]), op, cu)[0]))
 
-        accounts = e.get("accounts", [])
-        if not accounts:
+        accounts = [] if card else e.get("accounts", [])
+        if not accounts and not card:
             lay.addWidget(label("Nessun account salvato. Premi «Modifica» per aggiungerne uno.", "muted", True))
         self._cards = {}
         for i, a in enumerate(accounts):
@@ -514,6 +609,59 @@ class DetailPanel(QWidget):
         self.scroll.setWidget(w)
         if keep:
             QTimer.singleShot(0, lambda: bar.setValue(keep))
+
+    def _card_section(self, lay, e):
+        c = e["card"]
+        rid = e["id"]
+        digits = "".join(ch for ch in str(c.get("number", "")) if ch.isdigit())
+        grouped = " ".join(digits[i:i + 4] for i in range(0, len(digits), 4))
+        face = CardFace(c, grouped, f"{rid}:num" in self.rev_pw)
+        lay.addWidget(face, 0, Qt.AlignLeft)
+        rows = []
+
+        def plain(title, text, what):
+            cp = icon_button("copy", f"Copia: {what.lower()}")
+            cp.clicked.connect(lambda _=False: self.win.copy(text, what, secret=False))
+            rows.append(self._row(title, self._value(text), cp)[0])
+
+        def secret(title, key, text, what, shown=None):
+            k = f"{rid}:{key}"
+            lbl = self._value("", True)
+            eye = icon_button("eye", "Mostra")
+            cp = icon_button("copy", f"Copia: {what.lower()}")
+
+            def paint():
+                on = k in self.rev_pw
+                lbl.setText((shown if shown is not None else text) if on else "•" * min(len(text), 16 if key == "num" else 8))
+                eye.setIcon(icons.icon("eye-off" if on else "eye", "text2"))
+                eye.setToolTip("Nascondi" if on else "Mostra")
+                if key == "num":
+                    face.set_revealed(on)
+
+            def toggle():
+                self.rev_pw.symmetric_difference_update({k})
+                paint()
+            eye.clicked.connect(toggle)
+            cp.clicked.connect(lambda _=False: self.win.copy(text, what))
+            paint()
+            rows.append(self._row(title, lbl, eye, cp)[0])
+
+        if digits:
+            secret("NUMERO DELLA CARTA", "num", digits, "Numero della carta", grouped)
+        if c.get("holder"):
+            plain("INTESTATARIO", c["holder"], "Intestatario")
+        if c.get("expiry"):
+            plain("SCADENZA", c["expiry"], "Scadenza")
+        if c.get("cvc"):
+            secret("CVC", "cvc", c["cvc"], "CVC")
+        if c.get("pin"):
+            secret("PIN", "pin", c["pin"], "PIN")
+        if c.get("key6"):
+            secret("KEY6", "key6", c["key6"], "Key6")
+        if c.get("bank"):
+            plain("BANCA O EMITTENTE", c["bank"], "Emittente")
+        if rows:
+            lay.addWidget(self._card(*rows))
 
     def _account_card(self, e, a, i, n):
         head = QWidget()
@@ -689,7 +837,21 @@ class MainPage(QWidget):
 
         self.search.textChanged.connect(self.refresh_list)
         self.list.currentItemChanged.connect(self._selected)
-        self.new_btn.clicked.connect(win.add_entry)
+        self.new_btn.clicked.connect(self.new_menu)
+
+    def new_menu(self):
+        """«Nuova»: sceglie che cosa aggiungere (una password o una carta)."""
+        if not self.win.vault.unlocked:
+            return
+        menu = QMenu(self)
+        first = menu.addAction(icons.icon("key", "text"), "Password o accesso a un sito")
+        first.triggered.connect(lambda: self.win.add_entry())
+        menu.addSeparator()
+        for key, text in CARD_TYPES.items():
+            act = menu.addAction(icons.icon("credit-card", "text"), text)
+            act.triggered.connect(lambda _=False, k=key: self.win.add_entry(k))
+        pos = self.new_btn.mapToGlobal(self.new_btn.rect().bottomLeft())
+        menu.exec(pos)
 
     @staticmethod
     def _clear_layout(lay):
@@ -723,6 +885,10 @@ class MainPage(QWidget):
 
         add("grid", "Tutte le voci", ("all", None), len(ents))
         add("star", "Preferiti", ("fav", None), sum(1 for e in ents if e.get("fav")))
+        self.side_lay.addSpacing(12)
+        self.side_lay.addWidget(label("  SEZIONI", "small"))
+        add("key", "Password", ("kind", "login"), sum(1 for e in ents if not is_card(e)))
+        add("credit-card", "Carte", ("kind", "card"), sum(1 for e in ents if is_card(e)))
         cats = self.win.vault.categories()
         if cats:
             self.side_lay.addSpacing(12)
@@ -755,7 +921,11 @@ class MainPage(QWidget):
                 continue
             if kind == "cat" and e.get("category") != val:
                 continue
+            if kind == "kind" and (is_card(e) != (val == "card")):
+                continue
             hay = [str(e.get(k, "")) for k in ("title", "url", "notes", "category")]
+            if is_card(e):
+                hay += [str(e["card"].get(k, "")) for k in ("holder", "bank")] + [CARD_TYPES.get(e["card"].get("type"), "")]
             hay += [str(a.get(k, "")) for a in e.get("accounts", []) for k in ("label", "username")]
             if q and not any(q in h.lower() for h in hay):
                 continue
@@ -781,6 +951,7 @@ class MainPage(QWidget):
             it.setData(ROLE_FAV, bool(e.get("fav")))
             it.setData(ROLE_MULTI, multi)
             it.setData(ROLE_HOST, favicons.host_key(e.get("url")))
+            it.setData(ROLE_CARD, e["card"].get("type") if is_card(e) else None)
             it.setData(ROLE_OPEN, bool(opened))
             it.setToolTip(e["title"] + (" (premi la freccia per aprire gli account)" if multi and not opened else ""))
             self.list.addItem(it)
@@ -898,7 +1069,7 @@ class Window(QMainWindow):
         self.lockpage.passkey_requested.connect(self._unlock_passkey)
         self._creating = False
 
-        for seq, fn in (("Ctrl+N", self.add_entry), ("Ctrl+F", self._focus_search), ("Ctrl+L", self.lock),
+        for seq, fn in (("Ctrl+N", self.main.new_menu), ("Ctrl+F", self._focus_search), ("Ctrl+L", self.lock),
                         ("Ctrl+E", self._edit_current), ("Ctrl+B", self._copy_user), ("Ctrl+Shift+C", self._copy_pw),
                         ("Ctrl+G", self.open_generator), ("Ctrl+,", self.open_settings), ("Esc", self._escape),
                         ("Del", self._delete_current)):
@@ -1197,10 +1368,10 @@ class Window(QMainWindow):
         message(self, "Salvataggio non riuscito", "Non sono riuscito a salvare l'archivio.",
                 f"Controlla lo spazio sul disco e i permessi della cartella dei dati. Dettaglio: {exc}", WARN)
 
-    def add_entry(self):
+    def add_entry(self, ctype=None):
         if not self.vault.unlocked:
             return
-        dlg = EntryDialog(self, self.settings, self.vault.categories())
+        dlg = CardDialog(self, None, ctype) if ctype in CARD_TYPES else EntryDialog(self, self.settings, self.vault.categories())
         if dlg.exec():
             e = new_entry(**dlg.result_data())
             try:
@@ -1211,10 +1382,10 @@ class Window(QMainWindow):
                 return self._save_failed(exc)
             self.main.build_side()
             self.main.refresh_list(e["id"])
-            self.toast.show_message("Voce salvata.")
+            self.toast.show_message("Carta salvata." if is_card(e) else "Voce salvata.")
 
     def edit_entry(self, e):
-        dlg = EntryDialog(self, self.settings, self.vault.categories(), e)
+        dlg = CardDialog(self, e) if is_card(e) else EntryDialog(self, self.settings, self.vault.categories(), e)
         if dlg.exec():
             old = dict(e)
             e.update(dlg.result_data())
@@ -1368,6 +1539,8 @@ class Window(QMainWindow):
                 w = csv.writer(f)
                 w.writerow(["name", "url", "username", "password", "notes", "category", "label", "recovery_codes"])
                 for e in self.vault.entries:
+                    if is_card(e):
+                        continue          # le carte non finiscono mai in un file non cifrato
                     for a in (e.get("accounts") or [{}]):
                         codes = " ".join(c["code"] for c in a.get("codes", []) if not c.get("used"))
                         w.writerow([e["title"], e.get("url", ""), a.get("username", ""), a.get("password", ""),
@@ -1375,7 +1548,8 @@ class Window(QMainWindow):
         except OSError as exc:
             return message(self, "Esportazione non riuscita", "Non sono riuscito a scrivere il file.",
                            exc.strerror or str(exc), WARN)
-        self.toast.show_message(f"Esportate {len(self.vault.entries)} voci.")
+        n = sum(1 for e in self.vault.entries if not is_card(e))
+        self.toast.show_message(f"Esportate {n} voci. Le carte restano solo nell'archivio.")
 
     def import_csv(self, path=None):
         if not self.vault.unlocked:

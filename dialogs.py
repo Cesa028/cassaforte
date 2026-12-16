@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 
+import re
+
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -12,7 +14,7 @@ import icons
 import theme
 import updater
 from generator import generate
-from vault import new_account
+from vault import CARD_TYPES, new_account, new_card
 from common import (APP_AUTHOR, APP_NAME, APP_URL, APP_VERSION, APPDATA, AUTOLOCK_CHOICES, CLIP_CHOICES,
                     DEFAULT_CATEGORIES, doc_path, open_path)
 from widgets import (BaseDialog, GeneratorPanel, PasswordEdit, StrengthBar, button, copy_secret, icon_button, label,
@@ -262,6 +264,137 @@ class EntryDialog(BaseDialog):
         return dict(title=self.title.text().strip(), url=self.url.text().strip(), notes=self.notes.toPlainText().strip(),
                     category=self.cat.currentText().strip(), fav=self.fav.isChecked(),
                     accounts=[ed.data() for ed in self.editors if not ed.is_empty()])
+
+
+class CardDialog(BaseDialog):
+    """Aggiunta/modifica di una carta: credito, debito o bancomat. Il numero è l'unico dato obbligatorio."""
+
+    def __init__(self, parent, entry=None, ctype="credit"):
+        super().__init__(parent, "Modifica carta" if entry else "Nuova carta", 520)
+        e = entry or {}
+        c = new_card(**(e.get("card") or {}), **({} if e.get("card") else {"type": ctype}))
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        top = QVBoxLayout()
+        top.setContentsMargins(24, 22, 24, 8)
+        top.addWidget(label(self.windowTitle(), "h1"))
+        root.addLayout(top)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(24, 8, 24, 12)
+        lay.setSpacing(14)
+
+        self.type = QComboBox()
+        self.type.setAccessibleName("Tipo di carta")
+        for key, text in CARD_TYPES.items():
+            self.type.addItem(text, key)
+        self.type.setCurrentIndex(max(0, self.type.findData(c["type"])))
+        self.title = QLineEdit(e.get("title", ""))
+        self.title.setPlaceholderText("Es. Visa Intesa (se lasci vuoto lo scelgo io)")
+        self.title.setAccessibleName("Nome della carta")
+        self.bank = QLineEdit(c["bank"])
+        self.bank.setPlaceholderText("Es. Intesa Sanpaolo")
+        self.bank.setAccessibleName("Banca o emittente")
+        self.number = QLineEdit(c["number"])
+        self.number.setPlaceholderText("1234 5678 9012 3456")
+        self.number.setAccessibleName("Numero della carta")
+        self.number.setMaxLength(23)
+        self.number.textEdited.connect(self._format_number)
+        self.holder = QLineEdit(c["holder"])
+        self.holder.setPlaceholderText("Nome e cognome come sulla carta")
+        self.holder.setAccessibleName("Intestatario")
+        self.expiry = QLineEdit(c["expiry"])
+        self.expiry.setPlaceholderText("MM/AA")
+        self.expiry.setMaxLength(5)
+        self.expiry.setAccessibleName("Scadenza")
+        self.expiry.textEdited.connect(self._format_expiry)
+        self.cvc = PasswordEdit("CVC / CVV", "CVC")
+        self.cvc.setText(c["cvc"])
+        self.cvc.setMaxLength(4)
+        self.pin = PasswordEdit("PIN", "PIN")
+        self.pin.setText(c["pin"])
+        self.pin.setMaxLength(8)
+        self.key6 = PasswordEdit("Key6", "Key6")
+        self.key6.setText(c["key6"])
+        self.notes = QPlainTextEdit(e.get("notes", ""))
+        self.notes.setFixedHeight(64)
+        self.notes.setAccessibleName("Note")
+        self.fav = QCheckBox("Aggiungi ai preferiti")
+        self.fav.setChecked(bool(e.get("fav")))
+
+        lay.addLayout(_field("TIPO", self.type))
+        lay.addLayout(_field("NOME DELLA CARTA", self.title))
+        lay.addLayout(_field("NUMERO DELLA CARTA", self.number))
+        lay.addLayout(_field("INTESTATARIO", self.holder))
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        for text, w in (("SCADENZA", self.expiry), ("CVC", self.cvc)):
+            row.addLayout(_field(text, w), 1)
+        lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.setSpacing(14)
+        row2.addLayout(_field("PIN", self.pin), 1)
+        row2.addLayout(_field("KEY6", self.key6), 1)
+        lay.addLayout(row2)
+        lay.addLayout(_field("BANCA O EMITTENTE", self.bank))
+        lay.addLayout(_field("NOTE", self.notes))
+        lay.addWidget(self.fav)
+        lay.addStretch(1)
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+
+        foot = QVBoxLayout()
+        foot.setContentsMargins(24, 8, 24, 20)
+        foot.setSpacing(8)
+        self.error = label("", "err", True)
+        self.error.hide()
+        foot.addWidget(self.error)
+        frow, self.ok = _footer(self, "Salva", self._save)
+        foot.addLayout(frow)
+        root.addLayout(foot)
+        avail = QGuiApplication.primaryScreen().availableGeometry().height()
+        self.resize(540, max(520, min(780, avail - 90)))
+        self.number.setFocus()
+
+    def _format_number(self, text):
+        digits = re.sub(r"\D", "", text)[:19]
+        self.number.setText(" ".join(digits[i:i + 4] for i in range(0, len(digits), 4)))
+
+    def _format_expiry(self, text):
+        digits = re.sub(r"\D", "", text)[:4]
+        self.expiry.setText(digits if len(digits) < 3 else f"{digits[:2]}/{digits[2:]}")
+
+    def _fail(self, msg, widget):
+        self.error.setText(msg)
+        self.error.show()
+        widget.setFocus()
+
+    def _save(self):
+        digits = re.sub(r"\D", "", self.number.text())
+        if not 8 <= len(digits) <= 19:
+            return self._fail("Inserisci il numero della carta (da 8 a 19 cifre).", self.number)
+        exp = self.expiry.text().strip()
+        if exp and not re.fullmatch(r"(0[1-9]|1[0-2])/\d\d", exp):
+            return self._fail("La scadenza va scritta come MM/AA, per esempio 09/28.", self.expiry)
+        for w, lo, hi, nome in ((self.cvc, 3, 4, "Il CVC"), (self.pin, 4, 8, "Il PIN")):
+            t = w.text().strip()
+            if t and not (t.isdigit() and lo <= len(t) <= hi):
+                return self._fail(f"{nome} deve avere da {lo} a {hi} cifre.", w)
+        self.accept()
+
+    def result_data(self):
+        number = re.sub(r"\D", "", self.number.text())
+        ctype = self.type.currentData()
+        title = self.title.text().strip() or f"{CARD_TYPES[ctype]} •••• {number[-4:]}"
+        card = new_card(type=ctype, bank=self.bank.text().strip(), number=number, holder=self.holder.text().strip(),
+                        expiry=self.expiry.text().strip(), cvc=self.cvc.text().strip(), key6=self.key6.text().strip(),
+                        pin=self.pin.text().strip())
+        return dict(kind="card", title=title, url="", notes=self.notes.toPlainText().strip(), category="",
+                    fav=self.fav.isChecked(), accounts=[], card=card)
 
 
 class RecoveryKeyDialog(BaseDialog):

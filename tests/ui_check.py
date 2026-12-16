@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 import common
 from dialogs import AboutDialog, AskPasswordDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog, ResetDialog, SettingsDialog
@@ -285,6 +285,62 @@ for root, _, files in os.walk(home):
         blob += open(os.path.join(root, f), "rb").read()
 for secret in ("google.com", "github.com", "iVBORw0KGgo", "frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt4z", "Pr1vata-Lunga-2026!", rk, rk.replace("-", ""), "nico@gmail.com"):
     check(f"segreto non presente in nessun file: {secret[:12]}…", secret.encode() not in blob)
+# 9a) carte (credito, debito, bancomat)
+from dialogs import CardDialog
+from vault import is_card, new_entry as _ne
+cd = CardDialog(win, None, "bancomat")
+check("carte: il tipo scelto dal menu è preselezionato", cd.type.currentData() == "bancomat")
+cd.show()
+cd._save()
+check("carte: senza numero non si salva", not cd.error.isHidden() and cd.result() != 1)
+cd.number.setText("41111111"); cd.number.textEdited.emit("4111 1111 1111 1111"); cd._format_number("4111111111111111")
+check("carte: il numero si formatta a gruppi di 4", cd.number.text() == "4111 1111 1111 1111")
+cd.holder.setText("Mario Rossi")
+cd.expiry.textEdited.emit("0928"); cd._format_expiry("0928")
+check("carte: scadenza formattata MM/AA", cd.expiry.text() == "09/28")
+cd.pin.setText("12"); cd._save()
+check("carte: PIN troppo corto rifiutato", "PIN" in cd.error.text() and cd.result() != 1)
+cd.pin.setText("4821"); cd.cvc.setText("123"); cd.key6.setText("654321")
+cd.expiry.setText("13/28"); cd._save()
+check("carte: scadenza non valida rifiutata", "MM/AA" in cd.error.text())
+cd.expiry.setText("09/28")
+shot(cd, "23-nuova-carta")
+cd._save()
+check("carte: dati completi accettati", cd.result() == 1)
+data = cd.result_data()
+check("carte: titolo automatico con le ultime 4 cifre", data["title"].endswith("1111") and data["card"]["number"] == "4111111111111111")
+card_entry = _ne(**data)
+vault.add(card_entry)
+win.main.build_side()
+win.main.set_filter(("kind", "card"))
+check("carte: la sezione Carte mostra solo le carte", [e["id"] for e in win.main.visible_entries()] == [card_entry["id"]])
+win.main.set_filter(("kind", "login"))
+check("carte: la sezione Password non mostra le carte", all(not is_card(e) for e in win.main.visible_entries()))
+win.main.set_filter(("all", None))
+win.main.search.setText("rossi")
+check("carte: si trova per intestatario", [e["id"] for e in win.main.visible_entries()] == [card_entry["id"]])
+win.main.search.setText("4111")
+check("carte: il numero non è cercabile", win.main.visible_entries() == [])
+win.main.search.clear()
+win.main.refresh_list(card_entry["id"])
+check("carte: dettaglio con numero nascosto", win.main.detail.entry["id"] == card_entry["id"])
+both(lambda: win, "24-carta-dettaglio")
+for _lbl in win.main.detail.findChildren(QLabel):
+    check("carte: il numero completo non è a schermo", "4111 1111 1111 1111" not in _lbl.text()) if _lbl.text().startswith("4111") else None
+blob = b"".join(open(os.path.join(r, f), "rb").read() for r, _, fs in os.walk(home) for f in fs if not f.endswith(".csv"))
+check("carte: nulla in chiaro su disco", all(x not in blob for x in (b"4111111111111111", b"MARIO", b"654321")))
+ed = CardDialog(win, card_entry); ed.show()
+check("carte: la modifica riporta i dati", ed.number.text() == "4111111111111111" and ed.type.currentData() == "bancomat" and ed.expiry.text() == "09/28")
+ed.close()
+import ui as _ui2
+_csv = os.path.join(home, "esporta-carte.csv")
+_ui2.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (_csv, ""))
+_oc = _ui2.confirm; _ui2.confirm = lambda *a, **k: True
+win.export_csv()
+_ui2.confirm = _oc
+check("carte: l'esportazione CSV non contiene le carte", b"4111" not in open(_csv, "rb").read())
+os.remove(_csv)
+
 # 9b) passkey (Windows Hello finto: qui si prova il flusso dell'app, non il sistema operativo)
 import passkey as pk
 _SECRET = os.urandom(32)
@@ -305,9 +361,9 @@ check("passkey: il pulsante compare nella schermata di blocco", not lp.pk.isHidd
 shot(win, "22-blocco-passkey")
 win.isActiveWindow = lambda: True
 win._auto_passkey()
-check("passkey: all'apertura parte da sola", wait(lambda: vault.unlocked and len(vault.entries) == before + 1))
+check("passkey: all'apertura parte da sola", wait(lambda: vault.unlocked and len(vault.entries) == before + 2))
 wait(lambda: not win._busy, 3); vault.lock(); win._show_lock(); lp.pk.click()
-check("passkey: sblocca l'archivio", wait(lambda: vault.unlocked and len(vault.entries) == before + 1))
+check("passkey: sblocca l'archivio", wait(lambda: vault.unlocked and len(vault.entries) == before + 2))
 check("passkey: la master funziona ancora", vault.verify("nuova-master-lunga-99"))
 blob = b"".join(open(os.path.join(r, f), "rb").read() for r, _, fs in os.walk(home) for f in fs if not f.endswith(".csv"))
 check("passkey: il segreto non è in chiaro su disco", _SECRET not in blob and base64.b64encode(_SECRET) not in blob)
