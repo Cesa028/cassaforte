@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHB
 import common
 import favicons
 import icons
+import passkey
 import theme
 import updater
 from common import APP_NAME, APPDATA, Settings, log, safe_url
@@ -86,6 +87,7 @@ class LockPage(QWidget):
     submitted = Signal(str)
     restore_requested = Signal()
     forgot_requested = Signal()
+    passkey_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -125,7 +127,9 @@ class LockPage(QWidget):
         self.go = button("", "lock", "primary", color="on_accent")
         self.restore = button("Ripristina dall'ultima copia", "undo", name="linkbtn")
         self.forgot = button("Password dimenticata?", name="linkbtn")
-        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.restore, self.forgot):
+        self.pk = button("Sblocca con la passkey", "key")
+        self.pk.hide()
+        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.pk, self.restore, self.forgot):
             lay.addWidget(w)
         self.restore.hide()
         self.pw.textChanged.connect(self._validate)
@@ -137,12 +141,14 @@ class LockPage(QWidget):
         self.go.clicked.connect(self._submit)
         self.restore.clicked.connect(self.restore_requested)
         self.forgot.clicked.connect(self.forgot_requested)
+        self.pk.clicked.connect(self.passkey_requested)
         self.mode = "unlock"
         self.set_mode("unlock")
 
-    def set_mode(self, mode, can_recover=False):
+    def set_mode(self, mode, can_recover=False, has_passkey=False):
         self.mode = mode
         create = mode == "create"
+        self.pk.setVisible(not create and has_passkey)
         self.forgot.setVisible(not create and can_recover)
         self.title.setText("Crea la tua cassaforte" if create else "Archivio bloccato")
         self.sub.setText("Scegli una master password: è l'unica che dovrai ricordare. Se la dimentichi, i dati "
@@ -193,6 +199,7 @@ class LockPage(QWidget):
     def set_busy(self, busy):
         for w in (self.pw, self.rep, self.ack):
             w.setEnabled(not busy)
+        self.pk.setEnabled(not busy)
         if busy:
             self.go.setEnabled(False)
             self.go.setText("Un attimo…")
@@ -888,6 +895,7 @@ class Window(QMainWindow):
         self.lockpage.submitted.connect(self._submit)
         self.lockpage.restore_requested.connect(self._restore_backup)
         self.lockpage.forgot_requested.connect(self._forgot)
+        self.lockpage.passkey_requested.connect(self._unlock_passkey)
         self._creating = False
 
         for seq, fn in (("Ctrl+N", self.add_entry), ("Ctrl+F", self._focus_search), ("Ctrl+L", self.lock),
@@ -907,6 +915,7 @@ class Window(QMainWindow):
             lambda *_: self.restyle() if self.settings["theme"] == "system" else None)
         self.restyle()
         self._show_lock()
+        QTimer.singleShot(700, self._auto_passkey)
         QTimer.singleShot(3000, self._auto_check)       # a finestra già aperta, senza rallentare l'avvio
 
     # ---- tema ----
@@ -934,7 +943,8 @@ class Window(QMainWindow):
     # ---- blocco / sblocco ----
     def _show_lock(self):
         self.lockpage.set_mode("unlock" if self.vault.exists else "create",
-                               self.vault.exists and self.vault.has_recovery_wrap())
+                               self.vault.exists and self.vault.has_recovery_wrap(),
+                               self.vault.exists and self.vault.passkey_info() is not None and passkey.available())
         self.stack.setCurrentWidget(self.lockpage)
 
     def _submit(self, master):
@@ -946,6 +956,20 @@ class Window(QMainWindow):
         self._creating = create
         run_bg(lambda: (self.vault.create(master) if create else self.vault.unlock(master)),
                self._unlocked, self._unlock_failed)
+
+    def _unlock_passkey(self):
+        info = self.vault.passkey_info()
+        if self._busy or info is None:
+            return
+        self._busy = True
+        self._creating = False
+        self.lockpage.set_busy(True)
+        self.lockpage.error.setText("")
+        cid, salt = info
+
+        def work():
+            self.vault.unlock_passkey(passkey.get_secret(cid, salt))
+        run_bg(work, self._unlocked, self._unlock_failed)
 
     def _unlocked(self, _):
         self._busy = False
@@ -960,7 +984,13 @@ class Window(QMainWindow):
     def _unlock_failed(self, exc):
         self._busy = False
         self.lockpage.set_busy(False)
-        if isinstance(exc, WrongPassword):
+        if isinstance(exc, passkey.PasskeyCancelled):
+            return
+        if isinstance(exc, passkey.PasskeyError):
+            self.lockpage.show_error(str(exc))
+        elif isinstance(exc, WrongPassword) and self.vault.passkey_info() is not None and not self.lockpage.pw.text():
+            self.lockpage.show_error("La passkey non è più valida. Usa la master password.")
+        elif isinstance(exc, WrongPassword):
             self.lockpage.show_error("Master password errata. Riprova.")
             self.lockpage.go.setEnabled(False)
             QTimer.singleShot(1200, self.lockpage._validate)   # piccolo ritardo contro i tentativi a raffica
@@ -986,14 +1016,70 @@ class Window(QMainWindow):
         if self._creating:
             self._creating = False
             RecoveryKeyDialog(self, self, True).exec()
+            QTimer.singleShot(200, self._offer_passkey)
         elif self.vault.recovery_key is None and confirm(
                 self, "Crea la chiave di recupero", "Questo archivio non ha ancora una chiave di recupero.", "Crea ora",
                 False, "Senza, se dimentichi la master password i dati non si possono recuperare."):
             self._make_recovery_key(True)
 
+    def _offer_passkey(self):
+        """Subito dopo la creazione dell'archivio: propone lo sblocco con Windows Hello (una volta sola)."""
+        if not self.vault.unlocked or self.passkey_enabled() or not passkey.available():
+            return
+        if confirm(self, "Sblocca con Windows Hello", "Vuoi aprire Cassaforte con impronta, volto o PIN di Windows?",
+                   "Attiva", False, "La master password resta valida come alternativa. Puoi cambiare idea in Impostazioni."):
+            self.toggle_passkey(self, reconfirm=False)
+        else:
+            self.toast.show_message("Puoi attivarlo quando vuoi da Impostazioni.", "info")
+
+    def _auto_passkey(self):
+        """Se c'è una passkey, apre da sola la finestra di Windows Hello (non dopo un blocco manuale)."""
+        lp = self.lockpage
+        if (self.stack.currentWidget() is lp and lp.mode == "unlock" and not lp.pk.isHidden() and not self._busy
+                and not self.isMinimized() and self.isActiveWindow()):
+            self._unlock_passkey()
+
     def _make_recovery_key(self, first_time):
         run_bg(self.vault.new_recovery_key, lambda _: RecoveryKeyDialog(self, self, first_time).exec(),
                lambda exc: message(self, "Operazione non riuscita", "Non sono riuscito a creare la chiave.", str(exc), WARN))
+
+    def passkey_enabled(self) -> bool:
+        return self.vault.unlocked and self.vault.passkey is not None
+
+    def toggle_passkey(self, parent, reconfirm=True) -> bool:
+        """Attiva o toglie lo sblocco con passkey. True se qualcosa è cambiato."""
+        if not self.vault.unlocked:
+            return False
+        if self.passkey_enabled():
+            if not confirm(parent, "Togli la passkey", "Togliere lo sblocco con passkey?", "Togli", True,
+                           "Resterà solo la master password (e la chiave di recupero)."):
+                return False
+            info = self.vault.passkey_info()
+            self.vault.disable_passkey()
+            if info:
+                passkey.forget(info[0])
+            self.toast.show_message("Passkey rimossa.")
+            return True
+        if not passkey.available():
+            message(parent, "Passkey non disponibile", "Questo computer non supporta le passkey.",
+                    "Servono Windows 10/11 con Windows Hello configurato.", WARN)
+            return False
+        if reconfirm and not AskPasswordDialog(parent, self.vault, "Per attivare la passkey serve di nuovo la master password.").exec():
+            return False
+        salt = os.urandom(32)
+        try:
+            self.setEnabled(False)
+            cid, secret = passkey.create(salt)
+        except passkey.PasskeyCancelled:
+            return False
+        except passkey.PasskeyError as exc:
+            message(parent, "Passkey non attivata", str(exc), "", WARN)
+            return False
+        finally:
+            self.setEnabled(True)
+        self.vault.enable_passkey(cid, salt, secret)
+        self.toast.show_message("Passkey attivata. Da ora puoi sbloccare con Windows Hello.")
+        return True
 
     def show_recovery(self):
         if not self.vault.unlocked:
@@ -1037,6 +1123,7 @@ class Window(QMainWindow):
         if self.vault.unlocked and mins and time.monotonic() - self._last_activity > mins * 60:
             self.lock()
             self.toast.show_message("Archivio bloccato per inattività.", "info")
+            QTimer.singleShot(300, self._auto_passkey)
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.Wheel):

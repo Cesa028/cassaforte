@@ -788,6 +788,10 @@ class SettingsDialog(BaseDialog):
         pr.addWidget(rec)
         pr.addStretch(1)
         b.addLayout(pr)
+        self.pkbtn = button("", "key")
+        self.pkbtn.clicked.connect(self._passkey)
+        self._pk_label()
+        b.addWidget(self.pkbtn, 0, Qt.AlignLeft)
 
         c = card("Dati")
         hint = label("L'archivio è cifrato e resta in questo computer. Un file CSV esportato NON è cifrato.", "small", True)
@@ -808,6 +812,13 @@ class SettingsDialog(BaseDialog):
         close.setDefault(True)
         close.clicked.connect(self.accept)
         lay.addWidget(close, 0, Qt.AlignRight)
+
+    def _pk_label(self):
+        self.pkbtn.setText("Togli la passkey…" if self.w.passkey_enabled() else "Sblocca con passkey (Windows Hello)…")
+
+    def _passkey(self):
+        self.w.toggle_passkey(self)
+        self._pk_label()
 
     def _set(self, k, v):
         self.w.settings[k] = v

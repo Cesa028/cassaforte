@@ -285,6 +285,52 @@ for root, _, files in os.walk(home):
         blob += open(os.path.join(root, f), "rb").read()
 for secret in ("google.com", "github.com", "iVBORw0KGgo", "frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt4z", "Pr1vata-Lunga-2026!", rk, rk.replace("-", ""), "nico@gmail.com"):
     check(f"segreto non presente in nessun file: {secret[:12]}…", secret.encode() not in blob)
+# 9b) passkey (Windows Hello finto: qui si prova il flusso dell'app, non il sistema operativo)
+import passkey as pk
+_SECRET = os.urandom(32)
+pk.available = lambda: True
+pk.create = lambda salt: (b"cred-id-test", _SECRET)
+pk.get_secret = lambda cid, salt: _SECRET
+pk.forget = lambda cid: None
+def _fill_master():
+    for w in app.topLevelWidgets():
+        if isinstance(w, AskPasswordDialog) and w.isVisible():
+            w.pw.setText("nuova-master-lunga-99"); w._go()
+from PySide6.QtCore import QTimer
+QTimer.singleShot(400, _fill_master)
+check("passkey: attivazione dalle impostazioni", win.toggle_passkey(win) and win.passkey_enabled())
+win.lock()
+win._show_lock()
+check("passkey: il pulsante compare nella schermata di blocco", not lp.pk.isHidden())
+shot(win, "22-blocco-passkey")
+win.isActiveWindow = lambda: True
+win._auto_passkey()
+check("passkey: all'apertura parte da sola", wait(lambda: vault.unlocked and len(vault.entries) == before + 1))
+wait(lambda: not win._busy, 3); vault.lock(); win._show_lock(); lp.pk.click()
+check("passkey: sblocca l'archivio", wait(lambda: vault.unlocked and len(vault.entries) == before + 1))
+check("passkey: la master funziona ancora", vault.verify("nuova-master-lunga-99"))
+blob = b"".join(open(os.path.join(r, f), "rb").read() for r, _, fs in os.walk(home) for f in fs if not f.endswith(".csv"))
+check("passkey: il segreto non è in chiaro su disco", _SECRET not in blob and base64.b64encode(_SECRET) not in blob)
+def _no_confirm(*a, **k): return True
+import ui as _ui
+_old_confirm = _ui.confirm; _ui.confirm = _no_confirm
+check("passkey: si può togliere", win.toggle_passkey(win) and not win.passkey_enabled() and vault.passkey_info() is None)
+_ui.confirm = _old_confirm
+win.isActiveWindow = lambda: True
+_ui.confirm = _no_confirm
+win._offer_passkey()
+check("passkey: proposta dopo la creazione attiva Windows Hello", win.passkey_enabled())
+_ui.confirm = lambda *a, **k: False
+win.vault.disable_passkey()
+win._offer_passkey()
+check("passkey: se rifiuti non si attiva", not win.passkey_enabled())
+_ui.confirm = _old_confirm
+win.lock()
+win._show_lock()
+check("passkey tolta: il pulsante sparisce", lp.pk.isHidden())
+wait(lambda: lp.pw.isEnabled(), 3)
+lp.pw.setText("nuova-master-lunga-99"); wait(lambda: lp.go.isEnabled(), 3); lp.go.click()
+check("passkey tolta: la master apre ancora", wait(lambda: vault.unlocked))
 win.lock()
 
 # 9c) aggiornamenti (rete simulata: i test non contattano GitHub)

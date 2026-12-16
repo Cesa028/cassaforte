@@ -43,3 +43,10 @@ Apri una segnalazione privata su GitHub (Security > Report a vulnerability) oppu
 - Solo HTTPS, solo verso indirizzi pubblici: `localhost`, reti private e link-local sono rifiutati, anche dopo un reindirizzamento (un CSV importato potrebbe contenere indirizzi interni). Limiti di dimensione e di tempo.
 - L'immagine viene sempre ridecodificata e ridotta a PNG 64 px da Qt: il file originale non viene mai salvato né eseguito.
 - Le icone stanno **dentro l'archivio cifrato**, non in file separati: su disco non compaiono né i nomi dei siti né le immagini. Si disattivano in Impostazioni.
+
+## Sblocco con Windows Hello (v1.5.0)
+
+- Si attiva da Impostazioni. Windows crea una chiave RSA legata al computer (nel TPM) che si usa solo dopo la verifica di Windows Hello (impronta, volto o PIN). La chiave privata non esce mai dal TPM.
+- La firma RSA PKCS#1 di un valore fisso è sempre uguale: da quella si ricava (HKDF-SHA256) un segreto di 32 byte che avvolge la chiave dati dell'archivio (AES-256-GCM, terzo avvolgimento oltre a master e chiave di recupero). Su disco restano solo il nome pubblico della credenziale, il sale e la chiave dati cifrata. Il segreto sta dentro il contenuto cifrato, per poterlo riavvolgere quando cambi master o chiave di recupero senza ripetere la verifica.
+- Chi ha il tuo PC sbloccato **e** supera la verifica di Windows Hello apre l'archivio: scegli un PIN robusto. Togliere l'opzione cancella la chiave da Windows e ruota la chiave dati: le vecchie copie non si aprono più con quella credenziale.
+- L'archivio resta legato a questo computer: su un altro PC (o dopo un reset del TPM) la credenziale non esiste e si usa la master password o la chiave di recupero.

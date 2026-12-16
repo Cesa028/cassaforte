@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 APP_NAME = "Cassaforte"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 APP_AUTHOR = "Cesa028"
 APP_URL = "https://github.com/Cesa028/cassaforte"
 APPDATA = os.environ.get("CASSAFORTE_HOME") or os.path.join(

@@ -28,7 +28,15 @@ Sito / Website:     https://cryptography.io
 Include OpenSSL (licenza Apache-2.0), usato per AES-256-GCM e scrypt.
 
 
-3) Lucide (icone / icons)
+3) pywinrt (winrt-*) (Windows Hello / Windows Hello)
+-------------------------------------------------------------------------------
+Licenza / License:  MIT — vedi pywinrt-LICENSE.txt
+Copyright:          © Microsoft Corporation, © David Lechner e contributori
+Sito / Website:     https://github.com/pywinrt/pywinrt
+Usato per chiamare Windows Hello (KeyCredentialManager).
+
+
+4) Lucide (icone / icons)
 -------------------------------------------------------------------------------
 Licenza / License:  ISC — vedi Lucide-ISC.txt
 Sito / Website:     https://lucide.dev

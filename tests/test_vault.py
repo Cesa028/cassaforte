@@ -1,7 +1,8 @@
 import json, os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
-from vault import Vault, WrongPassword, CorruptVault, new_entry
+import base64
+from vault import Vault, WrongPassword, CorruptVault, VaultError, new_entry, new_account
 from generator import generate, strength
 
 
@@ -210,3 +211,59 @@ def test_icons_are_encrypted_and_roundtrip(tmp_path):
     assert w.icons == {}
     z = mk(tmp_path); z.reset_with_recovery(v.recovery_key, "nuova-master-lunga-5")
     assert z.icons["google.com"]["t"] == 1
+
+
+# ---- passkey (segreto finto: la parte Windows Hello non si può automatizzare) ----
+def _pk_vault(tmp_path):
+    v = Vault(str(tmp_path / "pk.vault"))
+    v.create("master-1")
+    v.add(new_entry(title="Sito", accounts=[new_account(username="u", password="pw-segreta")]))
+    v.save()
+    return v
+
+
+def test_passkey_roundtrip(tmp_path):
+    v = _pk_vault(tmp_path)
+    secret, cid, salt = os.urandom(32), os.urandom(32), os.urandom(32)
+    v.enable_passkey(cid, salt, secret)
+    raw = open(v.path, "rb").read()
+    assert secret not in raw and base64.b64encode(secret) not in raw      # il segreto non è in chiaro
+    w = Vault(v.path)
+    assert w.passkey_info() == (cid, salt)
+    w.unlock_passkey(secret)
+    assert w.entries[0]["accounts"][0]["password"] == "pw-segreta"
+    assert w.verify("master-1")                                           # la master resta usabile
+    w.change_master("master-2")                                           # cambio master dopo sblocco con passkey
+    x = Vault(v.path)
+    x.unlock("master-2")
+    assert x.passkey is not None
+    y = Vault(v.path)
+    y.unlock_passkey(secret)                                              # la passkey funziona ancora
+    assert y.entries[0]["title"] == "Sito"
+
+
+def test_passkey_wrong_secret_and_disable(tmp_path):
+    v = _pk_vault(tmp_path)
+    secret = os.urandom(32)
+    v.enable_passkey(os.urandom(32), os.urandom(32), secret)
+    with pytest.raises(WrongPassword):
+        Vault(v.path).unlock_passkey(os.urandom(32))
+    v.disable_passkey()
+    assert Vault(v.path).passkey_info() is None
+    with pytest.raises(VaultError):
+        Vault(v.path).unlock_passkey(secret)
+    Vault(v.path).unlock("master-1")
+
+
+def test_passkey_survives_recovery_reset_and_rotation(tmp_path):
+    v = _pk_vault(tmp_path)
+    secret = os.urandom(32)
+    v.enable_passkey(os.urandom(32), os.urandom(32), secret)
+    rk = v.recovery_key
+    v.new_recovery_key()
+    w = Vault(v.path)
+    w.reset_with_recovery(v.recovery_key, "nuova-master")
+    z = Vault(v.path)
+    z.unlock_passkey(secret)
+    assert z.verify("nuova-master")
+    assert rk != v.recovery_key

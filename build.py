@@ -3,7 +3,7 @@ Build di Cassaforte.
 
     python build.py              -> dist/Cassaforte-Setup-<versione>.exe  (installer)
 
-Richiede: pip install pyinstaller PySide6 cryptography  ·  Inno Setup 6
+Richiede: pip install pyinstaller PySide6 cryptography winrt-runtime winrt-Windows.Security.Credentials winrt-Windows.Storage.Streams winrt-Windows.Foundation winrt-Windows.Foundation.Collections  ·  Inno Setup 6
 """
 import os
 import shutil
@@ -27,7 +27,7 @@ BUILD = HERE / "build"
 DIST = HERE / "dist"
 PYI = BUILD / "pyi"          # l'exe compilato va qui: dist\Cassaforte può essere in uso e non va toccato
 SOURCES = ("Cassaforte.pyw", "ui.py", "common.py", "widgets.py", "dialogs.py", "theme.py", "icons.py", "vault.py",
-           "generator.py", "updater.py", "favicons.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
+           "generator.py", "updater.py", "favicons.py", "passkey.py", "build.py", "LICENSE.txt", "README.md", "SECURITY.md")
 
 
 def make_icon(path: Path):
@@ -80,7 +80,10 @@ def find_iscc():
 def pyinstaller(ico: Path, ver: Path):
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
             "--name", "Cassaforte", "--icon", str(ico), "--version-file", str(ver), "--paths", str(HERE),
-            "--distpath", str(PYI), "--workpath", str(BUILD / "work"), "--specpath", str(BUILD)]
+            "--distpath", str(PYI), "--workpath", str(BUILD / "work"), "--specpath", str(BUILD),
+            "--collect-all", "winrt", "--hidden-import", "winrt.windows.security.credentials",
+            "--hidden-import", "winrt.windows.storage.streams", "--hidden-import", "winrt.windows.foundation",
+            "--hidden-import", "winrt.windows.foundation.collections"]
     for m in ("tkinter", "unittest", "pydoc", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtPdf", "PySide6.QtOpenGL",
               "PySide6.QtWebEngineCore", "PySide6.QtMultimedia", "PySide6.Qt3DCore", "PySide6.QtNetwork"):
         args += ["--exclude-module", m]
