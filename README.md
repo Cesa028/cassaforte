@@ -16,7 +16,8 @@ Gestore di password per Windows: semplice, cifrato e **solo sul tuo computer** (
 `Ctrl+Maiusc+C` copia password · `Ctrl+G` generatore · `Ctrl+L` blocca · `Ctrl+,` impostazioni
 
 ## Sicurezza (in breve)
-- La master password non viene mai salvata. Se la dimentichi i dati **non sono recuperabili**.
+- La master password non viene mai salvata, in nessun file. Se la dimentichi puoi riaprire l'archivio con la **chiave di recupero** (mostrata una sola volta alla creazione, da conservare fuori dal PC). Senza né password né chiave i dati **non sono recuperabili**.
+- Ogni sito può avere **più account**, ognuno con i suoi **codici di recupero** (si possono segnare come usati).
 - Il file `%APPDATA%\Cassaforte\cassaforte.vault` contiene solo dati cifrati e autenticati: ogni modifica viene rilevata.
 - Dopo una password errata c'è una breve pausa; l'ultima versione valida viene conservata in `cassaforte.vault.bak`.
 - Un file CSV esportato **non è cifrato**: cancellalo appena non ti serve.

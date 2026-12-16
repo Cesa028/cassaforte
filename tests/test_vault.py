@@ -18,7 +18,7 @@ def test_roundtrip_and_wrong_password(tmp_path):
     with pytest.raises(WrongPassword):
         w.unlock("sbagliata")
     w.unlock("Master-Password-1")
-    assert w.entries[0]["password"] == "s3cr€t è"
+    assert w.entries[0]["accounts"][0]["password"] == "s3cr€t è"
 
 
 def test_tamper_detected(tmp_path):
@@ -56,7 +56,7 @@ def test_generator():
 
 def test_kdf_params_bounded(tmp_path):
     v = mk(tmp_path); v.create("pw-pw-pw-pw-1")
-    d = json.load(open(v.path)); d["kdf"]["n"] = 2 ** 30
+    d = json.load(open(v.path)); d["wraps"]["master"]["kdf"]["n"] = 2 ** 30
     json.dump(d, open(v.path, "w"))
     with pytest.raises(CorruptVault):
         mk(tmp_path).unlock("pw-pw-pw-pw-1")
@@ -77,3 +77,122 @@ def test_safe_url(tmp_path):
     for bad in ("file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "ms-msdt:/id", "\\\\server\\share\\x.exe",
                 "C:\\Windows\\System32\\calc.exe", "ftp://x.it", "", "   ", "https://"):
         assert safe_url(bad) is None, bad
+
+
+def test_legacy_entries_migrate_to_accounts(tmp_path):
+    v = mk(tmp_path); v.create("pw-pw-pw-pw-9")
+    v.entries.append(dict(id="old1", title="Vecchia", username="mario", password="pw1", url="x.it", notes="",
+                          category="Web", fav=False, created=1.0, modified=1.0))
+    v.entries.append(dict(id="old2", title="Solo nota", username="", password="", url="", notes="n",
+                          category="", fav=False, created=1.0, modified=1.0))
+    v.save()
+    w = mk(tmp_path); w.unlock("pw-pw-pw-pw-9")
+    e = w.entries[0]
+    assert "username" not in e and "password" not in e
+    assert e["accounts"][0]["username"] == "mario" and e["accounts"][0]["password"] == "pw1"
+    assert e["accounts"][0]["codes"] == [] and e["accounts"][0]["id"]
+    assert w.entries[1]["accounts"] == []
+    z = mk(tmp_path); z.unlock("pw-pw-pw-pw-9")          # la migrazione è stata salvata
+    assert z.entries[0]["accounts"][0]["username"] == "mario"
+
+
+def test_accounts_and_codes_roundtrip(tmp_path):
+    from vault import new_account
+    v = mk(tmp_path); v.create("pw-pw-pw-pw-8")
+    v.add(new_entry(title="Google", accounts=[
+        new_account(label="Personale", username="a@x.it", password="p1", codes=[dict(code="1111", used=True), dict(code="2222", used=False)]),
+        new_account(label="Lavoro", username="b@x.it", password="p2")]))
+    w = mk(tmp_path); w.unlock("pw-pw-pw-pw-8")
+    acc = w.entries[0]["accounts"]
+    assert [a["label"] for a in acc] == ["Personale", "Lavoro"]
+    assert acc[0]["codes"][0] == dict(code="1111", used=True)
+    assert new_entry(title="t", username="u", password="p")["accounts"][0]["username"] == "u"
+
+
+# ---------------- formato 2: chiave di recupero ----------------
+import base64
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from vault import WrongRecoveryKey, generate_recovery_key, normalize_recovery_key, AAD_MASTER, AAD_DATA
+
+
+def test_recovery_key_format():
+    k = generate_recovery_key()
+    assert len(k) == 35 and k.count("-") == 5 and len(normalize_recovery_key(k)) == 30
+    assert normalize_recovery_key(k.lower().replace("-", " ")) == normalize_recovery_key(k)
+    assert len({generate_recovery_key() for _ in range(50)}) == 50
+
+
+def test_reset_password_with_recovery_key(tmp_path):
+    v = mk(tmp_path); v.create("master-dimenticata-1"); v.add(new_entry(title="Banca", username="u", password="segreta"))
+    rk = v.recovery_key
+    assert rk and v.has_recovery_wrap()
+    w = mk(tmp_path)
+    with pytest.raises(WrongRecoveryKey):
+        w.reset_with_recovery("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", "nuova-master-lunga-2")
+    with pytest.raises(WrongRecoveryKey):
+        w.reset_with_recovery("troppo-corta", "nuova-master-lunga-2")
+    w.reset_with_recovery(rk.lower(), "nuova-master-lunga-2")           # minuscole e trattini non contano
+    assert w.entries[0]["accounts"][0]["password"] == "segreta"
+    z = mk(tmp_path)
+    with pytest.raises(WrongPassword):
+        z.unlock("master-dimenticata-1")
+    z.unlock("nuova-master-lunga-2")
+    assert z.entries[0]["title"] == "Banca" and z.recovery_key == rk     # la chiave di recupero resta valida
+    y = mk(tmp_path); y.reset_with_recovery(rk, "ancora-un-altra-master-3")
+
+
+def test_old_copy_and_old_password_cannot_open_new_data(tmp_path):
+    """Cambiata la master (es. perché trapelata), una vecchia copia del file non deve aprire i dati attuali."""
+    v = mk(tmp_path); v.create("vecchia-master-1"); v.add(new_entry(title="x", password="p"))
+    old_copy = json.load(open(v.path))
+    v.change_master("nuova-master-lunga-2")
+    new_doc = json.load(open(v.path))
+    m = old_copy["wraps"]["master"]; kd = m["kdf"]
+    kek = Scrypt(salt=base64.b64decode(kd["salt"]), length=32, n=kd["n"], r=kd["r"], p=kd["p"]).derive(b"vecchia-master-1")
+    old_dk = AESGCM(kek).decrypt(base64.b64decode(m["nonce"]), base64.b64decode(m["data"]), AAD_MASTER)
+    with pytest.raises(InvalidTag):
+        AESGCM(old_dk).decrypt(base64.b64decode(new_doc["nonce"]), base64.b64decode(new_doc["data"]), AAD_DATA)
+
+
+def test_new_recovery_key_invalidates_old_one(tmp_path):
+    v = mk(tmp_path); v.create("master-lunga-123"); old = v.recovery_key
+    new = v.new_recovery_key()
+    assert new != old
+    with pytest.raises(WrongRecoveryKey):
+        mk(tmp_path).reset_with_recovery(old, "x-master-lunga-9")
+    mk(tmp_path).reset_with_recovery(new, "x-master-lunga-9")
+
+
+def test_secrets_never_written_in_clear(tmp_path):
+    v = mk(tmp_path); v.create("MasterSegretissima-42"); v.add(new_entry(title="Sito", username="utente", password="PwUnicaDiProva-77"))
+    rk = v.recovery_key
+    v.change_master("AltraMaster-Segreta-43")
+    v.add(new_entry(title="Altro", password="Seconda-Pw-88"))
+    blob = b"".join(open(os.path.join(tmp_path, f), "rb").read() for f in os.listdir(tmp_path))
+    for secret in ("MasterSegretissima-42", "AltraMaster-Segreta-43", "PwUnicaDiProva-77", "Seconda-Pw-88", rk, rk.replace("-", ""),
+                   "Sito", "utente"):
+        assert secret.encode() not in blob, secret
+
+
+def test_v1_vault_is_upgraded(tmp_path):
+    from vault import AAD_V1
+    salt = os.urandom(16)
+    key = Scrypt(salt=salt, length=32, n=2 ** 16, r=8, p=1).derive(b"master-v1-lunga")
+    nonce = os.urandom(12)
+    plain = json.dumps({"entries": [dict(id="a", title="Vecchia", username="u", password="p", url="", notes="",
+                                         category="", fav=False, created=1.0, modified=1.0)]}).encode()
+    doc = dict(format=1, app="cassaforte", kdf=dict(n=2 ** 16, r=8, p=1, salt=base64.b64encode(salt).decode()),
+               nonce=base64.b64encode(nonce).decode(), data=base64.b64encode(AESGCM(key).encrypt(nonce, plain, AAD_V1)).decode())
+    path = tmp_path / "v.vault"; path.write_text(json.dumps(doc))
+    v = Vault(str(path))
+    with pytest.raises(WrongPassword):
+        v.unlock("sbagliata")
+    v.unlock("master-v1-lunga")
+    assert v.upgraded and v.recovery_key is None and v.entries[0]["accounts"][0]["username"] == "u"
+    assert json.load(open(path))["format"] == 2
+    w = Vault(str(path)); w.unlock("master-v1-lunga")
+    assert w.entries[0]["title"] == "Vecchia" and not w.has_recovery_wrap()
+    rk = w.new_recovery_key()
+    z = Vault(str(path)); z.reset_with_recovery(rk, "nuova-master-lunga-7"); assert z.entries[0]["title"] == "Vecchia"

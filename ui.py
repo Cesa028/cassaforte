@@ -6,8 +6,9 @@ import os
 import shutil
 import time
 
+import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter,
+from PySide6.QtGui import (QPen, QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter,
                            QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea,
@@ -16,9 +17,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QHB
 import icons
 import theme
 from common import APP_NAME, APPDATA, Settings, log, safe_url
-from dialogs import AboutDialog, ChangeMasterDialog, EntryDialog, GeneratorDialog, SettingsDialog, confirm, message
+from dialogs import (AboutDialog, AskPasswordDialog, ChangeMasterDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog,
+                     ResetDialog, SettingsDialog, confirm, message)
 from theme import P, qcolor
-from vault import CorruptVault, Vault, VaultError, WrongPassword, new_entry
+from vault import CorruptVault, Vault, VaultError, WrongPassword, new_account, new_entry
 from widgets import (PasswordEdit, StrengthBar, Toast, button, clear_secret_clipboard, copy_secret, icon_button,
                      label, run_bg)
 
@@ -50,6 +52,15 @@ def avatar_pixmap(title: str, size: int, dpr=2.0) -> QPixmap:
     return pm
 
 
+def subtitle(e):
+    """Riga sotto il nome nell'elenco: primo utente e, se ce ne sono più di uno, il numero di account."""
+    acc = e.get("accounts", [])
+    if not acc:
+        return e.get("url", "")
+    first = acc[0].get("username") or acc[0].get("label") or ""
+    return f"{len(acc)} account · {first}" if len(acc) > 1 else (first or e.get("url", ""))
+
+
 def fmt_time(ts):
     return time.strftime("%d/%m/%Y %H:%M", time.localtime(ts))
 
@@ -60,6 +71,7 @@ def fmt_time(ts):
 class LockPage(QWidget):
     submitted = Signal(str)
     restore_requested = Signal()
+    forgot_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -98,7 +110,8 @@ class LockPage(QWidget):
         self.error.setAlignment(Qt.AlignCenter)
         self.go = button("", "lock", "primary", color="on_accent")
         self.restore = button("Ripristina dall'ultima copia", "undo", name="linkbtn")
-        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.restore):
+        self.forgot = button("Password dimenticata?", name="linkbtn")
+        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.restore, self.forgot):
             lay.addWidget(w)
         self.restore.hide()
         self.pw.textChanged.connect(self._validate)
@@ -109,12 +122,14 @@ class LockPage(QWidget):
         self.rep.returnPressed.connect(self._enter)
         self.go.clicked.connect(self._submit)
         self.restore.clicked.connect(self.restore_requested)
+        self.forgot.clicked.connect(self.forgot_requested)
         self.mode = "unlock"
         self.set_mode("unlock")
 
-    def set_mode(self, mode):
+    def set_mode(self, mode, can_recover=False):
         self.mode = mode
         create = mode == "create"
+        self.forgot.setVisible(not create and can_recover)
         self.title.setText("Crea la tua cassaforte" if create else "Archivio bloccato")
         self.sub.setText("Scegli una master password: è l'unica che dovrai ricordare. Se la dimentichi, i dati "
                          "non si possono recuperare." if create else "Inserisci la master password per aprire le tue password.")
@@ -218,16 +233,33 @@ class NavButton(QPushButton):
 # --------------------------------------------------------------------------- #
 # Elenco
 # --------------------------------------------------------------------------- #
+ROLE_ID, ROLE_SUB, ROLE_FAV, ROLE_ACC, ROLE_MULTI, ROLE_OPEN = (Qt.UserRole + i for i in range(6))
+
+
 class EntryDelegate(QStyledItemDelegate):
-    H = 62
+    """Riga di un sito. I siti con più account si aprono come una cartella: gli account compaiono sotto, rientrati."""
+    H, H_CHILD = 62, 46
+    toggle = None                      # callback(entry_id), impostata da MainPage
 
     def sizeHint(self, option, index):
-        return QSize(option.rect.width(), self.H)
+        return QSize(option.rect.width(), self.H_CHILD if index.data(ROLE_ACC) else self.H)
+
+    @staticmethod
+    def _chev_rect(r):
+        return QRectF(r.right() - 34, r.top() + (r.height() - 26) / 2, 26, 26)
+
+    def editorEvent(self, event, model, option, index):
+        if (event.type() == QEvent.MouseButtonRelease and index.data(ROLE_MULTI) and not index.data(ROLE_ACC)
+                and self.toggle and self._chev_rect(QRectF(option.rect).adjusted(8, 3, -8, -3)).contains(event.position())):
+            self.toggle(index.data(ROLE_ID))
+            return True
+        return False
 
     def paint(self, p, option, index):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(option.rect).adjusted(8, 3, -8, -3)
+        child = bool(index.data(ROLE_ACC))
+        r = QRectF(option.rect).adjusted(8 + (26 if child else 0), 3, -8, -3)
         selected = bool(option.state & QStyle.State_Selected)
         if selected:
             p.setBrush(qcolor(P.accent))
@@ -238,25 +270,51 @@ class EntryDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.drawRoundedRect(r, theme.R_LG, theme.R_LG)
         title = index.data(Qt.DisplayRole) or ""
-        user = index.data(Qt.UserRole + 1) or ""
-        fav = index.data(Qt.UserRole + 2)
-        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), avatar_pixmap(title, 38))
-        x = r.left() + 58
-        right = r.right() - (34 if fav else 12)
+        sub = index.data(ROLE_SUB) or ""
+        fav = index.data(ROLE_FAV)
+        multi = bool(index.data(ROLE_MULTI)) and not child
         f = QFont(option.font)
         f.setWeight(QFont.DemiBold)
+        f2 = QFont(option.font)
+        f2.setPointSizeF(theme.FS_SMALL + 0.5)
+        if child:
+            # guida verticale e icona dell'account, per far capire che sta "dentro" il sito
+            p.setPen(QPen(qcolor(P.border), 1.5))
+            gx = option.rect.left() + 8 + 12
+            p.drawLine(int(gx), option.rect.top(), int(gx), option.rect.bottom() - (option.rect.height() // 2 if index.data(Qt.UserRole + 7) else 0))
+            p.drawLine(int(gx), int(r.center().y()), int(r.left() - 2), int(r.center().y()))
+            p.drawPixmap(int(r.left() + 10), int(r.center().y() - 9), icons.pixmap("user", "#ffffff" if selected else "text2", 18))
+            x = r.left() + 38
+            right = r.right() - 12
+            p.setFont(f)
+            p.setPen(qcolor(P.on_accent if selected else P.text))
+            p.drawText(QRectF(x, r.top() + 5, right - x, 18), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetrics(f).elidedText(title, Qt.ElideRight, int(right - x)))
+            p.setFont(f2)
+            p.setPen(QColor(255, 255, 255, 215) if selected else qcolor(P.muted))
+            p.drawText(QRectF(x, r.top() + 22, right - x, 16), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetrics(f2).elidedText(sub, Qt.ElideRight, int(right - x)))
+            p.restore()
+            return
+        p.drawPixmap(int(r.left() + 10), int(r.top() + (r.height() - 38) / 2), avatar_pixmap(title, 38))
+        x = r.left() + 58
+        right = r.right() - (34 if (fav or multi) else 12) - (26 if (fav and multi) else 0)
         p.setFont(f)
         p.setPen(qcolor(P.on_accent if selected else P.text))
         p.drawText(QRectF(x, r.top() + 9, right - x, 20), Qt.AlignVCenter | Qt.AlignLeft,
                    QFontMetrics(f).elidedText(title, Qt.ElideRight, int(right - x)))
-        f2 = QFont(option.font)
-        f2.setPointSizeF(theme.FS_SMALL + 0.5)
         p.setFont(f2)
         p.setPen(QColor(255, 255, 255, 215) if selected else qcolor(P.muted))
         p.drawText(QRectF(x, r.top() + 29, right - x, 20), Qt.AlignVCenter | Qt.AlignLeft,
-                   QFontMetrics(f2).elidedText(user, Qt.ElideRight, int(right - x)))
+                   QFontMetrics(f2).elidedText(sub, Qt.ElideRight, int(right - x)))
+        edge = r.right() - 8
+        if multi:
+            cr = self._chev_rect(QRectF(option.rect).adjusted(8, 3, -8, -3))
+            name = "chevron-down" if index.data(ROLE_OPEN) else "chevron-right"
+            p.drawPixmap(int(cr.left() + 4), int(cr.top() + 4), icons.pixmap(name, "#ffffff" if selected else "text2", 18))
+            edge = cr.left() - 2
         if fav:
-            p.drawPixmap(int(r.right() - 28), int(r.top() + (r.height() - 15) / 2), icons.pixmap("star-fill", "#ffffff" if selected else "warn", 15))
+            p.drawPixmap(int(edge - 20), int(r.top() + (r.height() - 15) / 2), icons.pixmap("star-fill", "#ffffff" if selected else "warn", 15))
         p.restore()
 
 
@@ -268,8 +326,10 @@ class DetailPanel(QWidget):
         super().__init__()
         self.win = win
         self.entry = None
-        self.revealed = False
-        self.pw_label = None
+        self.rev_pw, self.rev_codes = set(), set()      # account con password / codici visibili
+        self._entry_id = None
+        self._cards = {}
+        self.focus_acc = None
         self.stack = QStackedLayout(self)
         self.stack.addWidget(self._empty_vault())
         self.stack.addWidget(self._none_selected())
@@ -313,32 +373,26 @@ class DetailPanel(QWidget):
         self._ev_icon.setPixmap(icons.pixmap("shield", "accent_text", 56, 1.6))
         self._ns_icon.setPixmap(icons.pixmap("key", "dim", 44, 1.6))
 
-    def show_state(self, total, entry):
+    def show_state(self, total, entry, account_id=None):
         self.repaint_icons()
+        self.focus_acc = account_id
+        same = bool(entry) and entry.get("id") == self._entry_id
+        if not same:
+            self.rev_pw, self.rev_codes = set(), set()
+        self._entry_id = (entry or {}).get("id")
         self.entry = entry
-        self.revealed = False
         if total == 0:
             self.stack.setCurrentIndex(0)
         elif entry is None:
             self.stack.setCurrentIndex(1)
         else:
-            self._build(entry)
+            self._build(entry, same)
             self.stack.setCurrentIndex(2)
+            if account_id and account_id in self._cards:
+                card = self._cards[account_id]
+                QTimer.singleShot(0, lambda: shiboken6.isValid(card) and self.scroll.ensureWidgetVisible(card, 0, 40))
 
-    def _field(self, title, value_widget, *buttons):
-        f = QFrame()
-        f.setObjectName("card")
-        h = QHBoxLayout(f)
-        h.setContentsMargins(16, 12, 10, 12)
-        v = QVBoxLayout()
-        v.setSpacing(4)
-        v.addWidget(label(title, "small"))
-        v.addWidget(value_widget)
-        h.addLayout(v, 1)
-        for b in buttons:
-            h.addWidget(b, 0, Qt.AlignVCenter)
-        return f, v
-
+    # ---- mattoni ----
     @staticmethod
     def _value(text, mono=False):
         l = label(text, "mono" if mono else None, True)
@@ -346,7 +400,38 @@ class DetailPanel(QWidget):
         l.setTextInteractionFlags(Qt.TextSelectableByMouse)
         return l
 
-    def _build(self, e):
+    @staticmethod
+    def _row(title, value_widget, *buttons):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(16, 10, 10, 10)
+        v = QVBoxLayout()
+        v.setSpacing(4)
+        v.addWidget(label(title, "small"))
+        v.addWidget(value_widget)
+        h.addLayout(v, 1)
+        for b in buttons:
+            h.addWidget(b, 0, Qt.AlignVCenter)
+        return w, v
+
+    @staticmethod
+    def _card(*rows):
+        f = QFrame()
+        f.setObjectName("card")
+        v = QVBoxLayout(f)
+        v.setContentsMargins(0, 4, 0, 4)
+        v.setSpacing(0)
+        for i, r in enumerate(rows):
+            if i:
+                sep = QFrame()
+                sep.setObjectName("sep")
+                v.addWidget(sep)
+            v.addWidget(r)
+        return f
+
+    def _build(self, e, keep_scroll=False):
+        bar = self.scroll.verticalScrollBar()
+        keep = bar.value() if keep_scroll else 0
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(32, 28, 32, 28)
@@ -384,45 +469,124 @@ class DetailPanel(QWidget):
         lay.addLayout(acts)
         lay.addSpacing(4)
 
-        if e.get("username"):
-            cp = icon_button("copy", "Copia il nome utente (Ctrl+B)")
-            cp.clicked.connect(lambda: self.win.copy(e["username"], "Nome utente", secret=False))
-            lay.addWidget(self._field("NOME UTENTE", self._value(e["username"]), cp)[0])
-
-        self.pw_label = self._value("", True)
-        eye = icon_button("eye", "Mostra la password")
-        cpw = icon_button("copy", "Copia la password (Ctrl+Maiusc+C)")
-        eye.clicked.connect(lambda: self._toggle_reveal(eye))
-        cpw.clicked.connect(lambda: self.win.copy(e["password"], "Password"))
-        self._set_pw_text()
-        pwf, pv = self._field("PASSWORD", self.pw_label, eye, cpw)
-        if e.get("password"):
-            bar = StrengthBar()
-            bar.set_password(e["password"])
-            pv.addWidget(bar)
-        lay.addWidget(pwf)
-
         if e.get("url"):
             op = icon_button("external", "Apri il sito nel browser")
             op.clicked.connect(lambda: self.win.open_url(e["url"]))
             cu = icon_button("copy", "Copia l'indirizzo")
             cu.clicked.connect(lambda: self.win.copy(e["url"], "Indirizzo", secret=False))
-            lay.addWidget(self._field("SITO WEB", self._value(e["url"]), op, cu)[0])
+            lay.addWidget(self._card(self._row("SITO WEB", self._value(e["url"]), op, cu)[0]))
+
+        accounts = e.get("accounts", [])
+        if not accounts:
+            lay.addWidget(label("Nessun account salvato. Premi «Modifica» per aggiungerne uno.", "muted", True))
+        self._cards = {}
+        for i, a in enumerate(accounts):
+            card = self._account_card(e, a, i, len(accounts))
+            self._cards[a["id"]] = card
+            lay.addWidget(card)
+
         if e.get("notes"):
-            lay.addWidget(self._field("NOTE", self._value(e["notes"]))[0])
+            lay.addWidget(self._card(self._row("NOTE", self._value(e["notes"]))[0]))
         lay.addWidget(label(f"Creata il {fmt_time(e['created'])}  ·  Modificata il {fmt_time(e['modified'])}", "small"))
         lay.addStretch(1)
         self.scroll.setWidget(w)
+        if keep:
+            QTimer.singleShot(0, lambda: bar.setValue(keep))
 
-    def _set_pw_text(self):
-        pw = (self.entry or {}).get("password", "")
-        self.pw_label.setText(pw if self.revealed else ("•" * 12 if pw else "Nessuna password"))
+    def _account_card(self, e, a, i, n):
+        head = QWidget()
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(16, 8, 16, 6)
+        t = label(a.get("label") or (f"Account {i + 1}" if n > 1 else "Account"), "h2")
+        t.setTextFormat(Qt.PlainText)
+        hl.addWidget(t, 1)
+        rows = [head]
+        if a.get("username"):
+            cp = icon_button("copy", "Copia il nome utente (Ctrl+B)" if i == 0 else "Copia il nome utente")
+            cp.clicked.connect(lambda _=False, u=a["username"]: self.win.copy(u, "Nome utente", secret=False))
+            rows.append(self._row("NOME UTENTE", self._value(a["username"]), cp)[0])
+        if a.get("password"):
+            rows.append(self._password_row(a, i))
+        if a.get("codes"):
+            rows.append(self._codes_row(e, a))
+        if len(rows) == 1:
+            rows.append(self._row("DETTAGLI", self._value("Nessuna credenziale salvata.")))
+            rows[-1] = rows[-1][0]
+        return self._card(*rows)
 
-    def _toggle_reveal(self, btn):
-        self.revealed = not self.revealed
-        btn.setIcon(icons.icon("eye-off" if self.revealed else "eye", "text2"))
-        btn.setToolTip("Nascondi la password" if self.revealed else "Mostra la password")
-        self._set_pw_text()
+    def _password_row(self, a, i):
+        lbl = self._value("", True)
+        eye = icon_button("eye", "Mostra la password")
+        cpw = icon_button("copy", "Copia la password (Ctrl+Maiusc+C)" if i == 0 else "Copia la password")
+
+        def paint():
+            on = a["id"] in self.rev_pw
+            lbl.setText(a["password"] if on else "•" * 12)
+            eye.setIcon(icons.icon("eye-off" if on else "eye", "text2"))
+            eye.setToolTip("Nascondi la password" if on else "Mostra la password")
+
+        def toggle():
+            self.rev_pw.symmetric_difference_update({a["id"]})
+            paint()
+
+        eye.clicked.connect(toggle)
+        cpw.clicked.connect(lambda: self.win.copy(a["password"], "Password"))
+        paint()
+        row, v = self._row("PASSWORD", lbl, eye, cpw)
+        strength_bar = StrengthBar()
+        strength_bar.set_password(a["password"])
+        v.addWidget(strength_bar)
+        return row
+
+    def _codes_row(self, e, a):
+        host = QWidget()
+        hl = QVBoxLayout(host)
+        hl.setContentsMargins(16, 10, 10, 10)
+        hl.setSpacing(6)
+
+        def render():
+            MainPage._clear_layout(hl)
+            codes = a["codes"]
+            free = [c for c in codes if not c["used"]]
+            shown = a["id"] in self.rev_codes
+            top = QHBoxLayout()
+            top.addWidget(label(f"CODICI DI RECUPERO · {len(free)} su {len(codes)} disponibili", "small"), 1)
+            eye = icon_button("eye-off" if shown else "eye", "Nascondi i codici" if shown else "Mostra i codici")
+            eye.clicked.connect(lambda: (self.rev_codes.symmetric_difference_update({a["id"]}), render()))
+            cpall = icon_button("copy", "Copia i codici non ancora usati")
+            cpall.setEnabled(bool(free))
+            cpall.clicked.connect(lambda: self.win.copy("\n".join(c["code"] for c in free), "Codici",
+                                                        done="Codici non usati copiati."))
+            top.addWidget(eye)
+            top.addWidget(cpall)
+            hl.addLayout(top)
+            if not shown:
+                hl.addWidget(label("•••••••• ••••••••  Premi l'occhio per vedere i codici.", "muted"))
+                return
+            for c in codes:
+                row = QHBoxLayout()
+                lbl = label(c["code"] + ("   (usato)" if c["used"] else ""), "mono_used" if c["used"] else "mono")
+                lbl.setTextFormat(Qt.PlainText)
+                lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                row.addWidget(lbl, 1)
+                cc = icon_button("copy", "Copia questo codice")
+                cc.clicked.connect(lambda _=False, code=c["code"]: self.win.copy(code, "Codice"))
+                used = icon_button("undo" if c["used"] else "check",
+                                   "Segna come non usato" if c["used"] else "Segna come usato")
+                used.clicked.connect(lambda _=False, c=c: toggle_used(c))
+                row.addWidget(cc)
+                row.addWidget(used)
+                hl.addLayout(row)
+
+        def toggle_used(c):
+            c["used"] = not c["used"]
+            if self.win.save_entry(e):
+                render()
+            else:
+                c["used"] = not c["used"]
+
+        render()
+        return host
 
 
 # --------------------------------------------------------------------------- #
@@ -468,7 +632,11 @@ class MainPage(QWidget):
         cl.addWidget(self.count)
         self.list = QListWidget()
         self.list.setObjectName("entries")
-        self.list.setItemDelegate(EntryDelegate(self.list))
+        self.delegate = EntryDelegate(self.list)
+        self.delegate.toggle = self.toggle_open
+        self.list.setItemDelegate(self.delegate)
+        self.open_ids: set[str] = set()                  # siti-cartella aperti
+        self.list.installEventFilter(self)
         self.list.setMouseTracking(True)
         self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.list.setAccessibleName("Elenco delle voci")
@@ -549,26 +717,46 @@ class MainPage(QWidget):
                 continue
             if kind == "cat" and e.get("category") != val:
                 continue
-            if q and not any(q in str(e.get(k, "")).lower() for k in ("title", "username", "url", "notes", "category")):
+            hay = [str(e.get(k, "")) for k in ("title", "url", "notes", "category")]
+            hay += [str(a.get(k, "")) for a in e.get("accounts", []) for k in ("label", "username")]
+            if q and not any(q in h.lower() for h in hay):
                 continue
             out.append(e)
         return sorted(out, key=lambda e: e["title"].lower())
 
-    def refresh_list(self, select_id=None):
-        keep = select_id if isinstance(select_id, str) else (self.current_entry() or {}).get("id")
+    def refresh_list(self, select_id=None, select_acc=None):
+        cur = self.list.currentItem()
+        keep = select_id if isinstance(select_id, str) else (cur.data(ROLE_ID) if cur else None)
+        keep_acc = select_acc if select_acc else (cur.data(ROLE_ACC) if cur and select_id is None else None)
         self.list.blockSignals(True)
         self.list.clear()
         items = self.visible_entries()
+        q = self.search.text().strip()
         target = None
         for e in items:
+            accs = e.get("accounts", [])
+            multi = len(accs) > 1
+            opened = multi and (e["id"] in self.open_ids or (q and e["id"] == select_id))
             it = QListWidgetItem(e["title"])
-            it.setData(Qt.UserRole, e["id"])
-            it.setData(Qt.UserRole + 1, e.get("username", ""))
-            it.setData(Qt.UserRole + 2, bool(e.get("fav")))
-            it.setToolTip(e["title"])
+            it.setData(ROLE_ID, e["id"])
+            it.setData(ROLE_SUB, subtitle(e))
+            it.setData(ROLE_FAV, bool(e.get("fav")))
+            it.setData(ROLE_MULTI, multi)
+            it.setData(ROLE_OPEN, bool(opened))
+            it.setToolTip(e["title"] + (" (premi la freccia per aprire gli account)" if multi and not opened else ""))
             self.list.addItem(it)
-            if e["id"] == keep:
+            if e["id"] == keep and not keep_acc:
                 target = it
+            if opened:
+                for i, a in enumerate(accs):
+                    ch = QListWidgetItem(a.get("label") or a.get("username") or f"Account {i + 1}")
+                    ch.setData(ROLE_ID, e["id"])
+                    ch.setData(ROLE_ACC, a["id"])
+                    ch.setData(ROLE_SUB, a.get("username", "") if a.get("label") else "Account")
+                    ch.setData(Qt.UserRole + 7, i == len(accs) - 1)       # ultimo figlio: la guida si ferma a metà riga
+                    self.list.addItem(ch)
+                    if e["id"] == keep and keep_acc == a["id"]:
+                        target = ch
         self.list.setCurrentItem(target)
         self.list.blockSignals(False)
         total = len(self.win.vault.entries)
@@ -576,24 +764,52 @@ class MainPage(QWidget):
         self.search.setEnabled(total > 0)
         self._selected()
         if total and not items:
-            q = self.search.text().strip()
             self.no_results.setText(f"Nessun risultato per «{q}».\nProva con un'altra parola." if q
                                     else "Non ci sono voci in questa sezione.")
             self.no_results.show()
         else:
             self.no_results.hide()
 
+    def toggle_open(self, entry_id, state=None):
+        want = (entry_id not in self.open_ids) if state is None else state
+        (self.open_ids.add if want else self.open_ids.discard)(entry_id)
+        cur = self.list.currentItem()
+        if not want and cur is not None and cur.data(ROLE_ID) == entry_id:
+            self.refresh_list(entry_id)          # richiudendo, la selezione torna sul sito
+        else:
+            self.refresh_list()
+
+    def eventFilter(self, obj, ev):
+        # frecce destra/sinistra aprono e chiudono la cartella, come in Esplora file
+        if obj is self.list and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Right, Qt.Key_Left):
+            it = self.list.currentItem()
+            if it is not None and it.data(ROLE_MULTI):
+                if ev.key() == Qt.Key_Right and not it.data(ROLE_OPEN):
+                    self.toggle_open(it.data(ROLE_ID), True)
+                    return True
+                if ev.key() == Qt.Key_Left and it.data(ROLE_OPEN):
+                    self.toggle_open(it.data(ROLE_ID), False)
+                    return True
+            elif it is not None and it.data(ROLE_ACC) and ev.key() == Qt.Key_Left:
+                self.toggle_open(it.data(ROLE_ID), False)
+                return True
+        return super().eventFilter(obj, ev)
+
     def current_entry(self):
         it = self.list.currentItem()
         if not it:
             return None
-        return next((e for e in self.win.vault.entries if e["id"] == it.data(Qt.UserRole)), None)
+        return next((e for e in self.win.vault.entries if e["id"] == it.data(ROLE_ID)), None)
+
+    def current_account_id(self):
+        it = self.list.currentItem()
+        return it.data(ROLE_ACC) if it else None
 
     def _selected(self, *_):
         it = self.list.currentItem()
         if it and not it.isSelected():
             it.setSelected(True)
-        self.detail.show_state(len(self.win.vault.entries), self.current_entry())
+        self.detail.show_state(len(self.win.vault.entries), self.current_entry(), self.current_account_id())
 
     def load(self):
         self.filter = ("all", None)
@@ -608,7 +824,9 @@ class MainPage(QWidget):
         if old:
             old.deleteLater()
         self.detail.entry = None
-        self.detail.pw_label = None
+        self.detail._entry_id = None
+        self.detail.rev_pw.clear()
+        self.detail.rev_codes.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -636,6 +854,8 @@ class Window(QMainWindow):
         self.toast = Toast(self.stack)
         self.lockpage.submitted.connect(self._submit)
         self.lockpage.restore_requested.connect(self._restore_backup)
+        self.lockpage.forgot_requested.connect(self._forgot)
+        self._creating = False
 
         for seq, fn in (("Ctrl+N", self.add_entry), ("Ctrl+F", self._focus_search), ("Ctrl+L", self.lock),
                         ("Ctrl+E", self._edit_current), ("Ctrl+B", self._copy_user), ("Ctrl+Shift+C", self._copy_pw),
@@ -678,7 +898,8 @@ class Window(QMainWindow):
 
     # ---- blocco / sblocco ----
     def _show_lock(self):
-        self.lockpage.set_mode("unlock" if self.vault.exists else "create")
+        self.lockpage.set_mode("unlock" if self.vault.exists else "create",
+                               self.vault.exists and self.vault.has_recovery_wrap())
         self.stack.setCurrentWidget(self.lockpage)
 
     def _submit(self, master):
@@ -687,6 +908,7 @@ class Window(QMainWindow):
         self._busy = True
         self.lockpage.set_busy(True)
         create = self.lockpage.mode == "create"
+        self._creating = create
         run_bg(lambda: (self.vault.create(master) if create else self.vault.unlock(master)),
                self._unlocked, self._unlock_failed)
 
@@ -698,6 +920,7 @@ class Window(QMainWindow):
         self.stack.setCurrentWidget(self.main)
         self.toast.raise_()
         self.main.list.setFocus()
+        QTimer.singleShot(300, self._recovery_prompt)
 
     def _unlock_failed(self, exc):
         self._busy = False
@@ -714,6 +937,39 @@ class Window(QMainWindow):
         else:
             log.error("errore sblocco: %r", exc)
             self.lockpage.show_error("Non sono riuscito ad aprire l'archivio. I dettagli sono nel file di log.")
+
+    def _forgot(self):
+        if ResetDialog(self, self.vault).exec() and self.vault.unlocked:
+            self._creating = False
+            self._unlocked(None)
+            self.toast.show_message("Master password reimpostata.")
+
+    def _recovery_prompt(self):
+        """Dopo la creazione mostra la chiave di recupero; per archivi vecchi offre di crearne una."""
+        if not self.vault.unlocked:
+            return
+        if self._creating:
+            self._creating = False
+            RecoveryKeyDialog(self, self, True).exec()
+        elif self.vault.recovery_key is None and confirm(
+                self, "Crea la chiave di recupero", "Questo archivio non ha ancora una chiave di recupero.", "Crea ora",
+                False, "Senza, se dimentichi la master password i dati non si possono recuperare."):
+            self._make_recovery_key(True)
+
+    def _make_recovery_key(self, first_time):
+        run_bg(self.vault.new_recovery_key, lambda _: RecoveryKeyDialog(self, self, first_time).exec(),
+               lambda exc: message(self, "Operazione non riuscita", "Non sono riuscito a creare la chiave.", str(exc), WARN))
+
+    def show_recovery(self):
+        if not self.vault.unlocked:
+            return
+        ask = AskPasswordDialog(self, self.vault, "Per vedere la chiave di recupero serve di nuovo la master password.")
+        if not ask.exec():
+            return
+        if self.vault.recovery_key:
+            RecoveryKeyDialog(self, self, False).exec()
+        else:
+            self._make_recovery_key(True)
 
     def _restore_backup(self):
         if confirm(self, "Ripristina copia di sicurezza", "Sostituire l'archivio con l'ultima copia di sicurezza?",
@@ -786,13 +1042,26 @@ class Window(QMainWindow):
         if (e := self._current()) and not self.main.search.hasFocus():
             self.delete_entry(e)
 
+    def _first_account(self):
+        e = self._current()
+        return (e.get("accounts") or [{}])[0] if e else {}
+
     def _copy_user(self):
-        if (e := self._current()) and e.get("username"):
-            self.copy(e["username"], "Nome utente", secret=False)
+        if (a := self._first_account()).get("username"):
+            self.copy(a["username"], "Nome utente", secret=False)
 
     def _copy_pw(self):
-        if (e := self._current()) and e.get("password"):
-            self.copy(e["password"], "Password")
+        if (a := self._first_account()).get("password"):
+            self.copy(a["password"], "Password")
+
+    def save_entry(self, e):
+        """Salva dopo una modifica diretta (es. codice segnato come usato). True se riuscito."""
+        try:
+            self.vault.update(e)
+            return True
+        except (OSError, VaultError) as exc:
+            self._save_failed(exc)
+            return False
 
     # ---- azioni sulle voci ----
     def _save_failed(self, exc):
@@ -858,11 +1127,12 @@ class Window(QMainWindow):
             self.main.refresh_list(e["id"])
         self.toast.show_message(f"«{e['title']}» eliminata.", "info", "Annulla", undo, 8000)
 
-    def copy(self, text, what, secret=True):
+    def copy(self, text, what, secret=True, done=None):
         s = self.settings["clip_clear_s"] if secret else 0
         copy_secret(text, s)
         extra = f" Sparirà dagli appunti tra {s} s." if s else ""
-        self.toast.show_message(f"{what} copiato.{extra}" if what != "Password" else f"Password copiata.{extra}")
+        base = done or (f"{what} copiata." if what in ("Password",) else f"{what} copiato.")
+        self.toast.show_message(base + extra)
 
     def open_url(self, url):
         safe = safe_url(url)
@@ -896,10 +1166,12 @@ class Window(QMainWindow):
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(["name", "url", "username", "password", "notes", "category"])
+                w.writerow(["name", "url", "username", "password", "notes", "category", "label", "recovery_codes"])
                 for e in self.vault.entries:
-                    w.writerow([e["title"], e.get("url", ""), e.get("username", ""), e.get("password", ""),
-                                e.get("notes", ""), e.get("category", "")])
+                    for a in (e.get("accounts") or [{}]):
+                        codes = " ".join(c["code"] for c in a.get("codes", []) if not c.get("used"))
+                        w.writerow([e["title"], e.get("url", ""), a.get("username", ""), a.get("password", ""),
+                                    e.get("notes", ""), e.get("category", ""), a.get("label", ""), codes])
         except OSError as exc:
             return message(self, "Esportazione non riuscita", "Non sono riuscito a scrivere il file.",
                            exc.strerror or str(exc), WARN)
@@ -915,7 +1187,8 @@ class Window(QMainWindow):
         names = dict(title=("name", "title", "nome", "titolo"), url=("url", "login_uri", "website", "sito"),
                      username=("username", "login_username", "user", "utente", "email"),
                      password=("password", "login_password"), notes=("notes", "note", "extra"),
-                     category=("category", "folder", "grouping", "categoria"))
+                     category=("category", "folder", "grouping", "categoria"),
+                     label=("label", "etichetta", "account"), codes=("recovery_codes", "codes", "codici"))
         try:
             with open(path, encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.DictReader(f))
@@ -927,18 +1200,27 @@ class Window(QMainWindow):
                 raise ValueError("Non riconosco le colonne. Servono almeno «name» e «password».")
         except (OSError, ValueError, csv.Error, UnicodeDecodeError) as exc:
             return message(self, "Importazione non riuscita", "Non riesco a leggere questo file CSV.", str(exc), WARN)
-        known = {(e["title"], e.get("username", ""), e.get("password", ""), e.get("url", "")) for e in self.vault.entries}
         added = skipped = 0
         for r in rows:
-            vals = {fld: ((r.get(c) or "").strip() if c else "") for fld, c in col.items()}
-            vals["title"] = vals["title"] or vals["url"] or vals["username"]
-            key = (vals["title"], vals["username"], vals["password"], vals["url"])
-            if not vals["title"] or key in known:
+            v = {fld: ((r.get(c) or "").strip() if c else "") for fld, c in col.items()}
+            title = v["title"] or v["url"] or v["username"]
+            if not title:
                 skipped += 1
                 continue
-            known.add(key)
-            self.vault.entries.append(new_entry(**vals))
-            added += 1
+            acc = new_account(label=v["label"], username=v["username"], password=v["password"],
+                              codes=[dict(code=c, used=False) for c in v["codes"].split()])
+            # righe con lo stesso nome e sito diventano account della stessa voce
+            entry = next((e for e in self.vault.entries
+                          if e["title"].lower() == title.lower() and e.get("url", "").lower() == v["url"].lower()), None)
+            if entry is None:
+                self.vault.entries.append(new_entry(title=title, url=v["url"], notes=v["notes"], category=v["category"],
+                                                    accounts=[acc]))
+                added += 1
+            elif any(x["username"] == acc["username"] and x["password"] == acc["password"] for x in entry["accounts"]):
+                skipped += 1
+            else:
+                entry["accounts"].append(acc)
+                added += 1
         try:
             self.vault.save()
         except (OSError, VaultError) as exc:
@@ -946,7 +1228,7 @@ class Window(QMainWindow):
         self.main.build_side()
         self.main.refresh_list()
         extra = f" ({skipped} già presenti o vuote)" if skipped else ""
-        self.toast.show_message(f"Importate {added} voci{extra}.")
+        self.toast.show_message(f"Importati {added} elementi{extra}.")
 
     def backup(self):
         path, _ = QFileDialog.getSaveFileName(self, "Copia di backup", f"cassaforte-backup-{time.strftime('%Y%m%d')}.vault",

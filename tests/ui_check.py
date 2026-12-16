@@ -15,12 +15,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 import common
-from dialogs import AboutDialog, EntryDialog, GeneratorDialog, SettingsDialog
+from dialogs import AboutDialog, AskPasswordDialog, EntryDialog, GeneratorDialog, RecoveryKeyDialog, ResetDialog, SettingsDialog
 from ui import Window
-from vault import Vault, new_entry
+from vault import Vault, new_account, new_entry
 
 app = QApplication([])
 settings = common.Settings()
@@ -28,6 +28,7 @@ vault = Vault(common.VAULT_PATH)
 win = Window(app, settings, vault)
 win.resize(1100, 700)
 win.show()
+win._recovery_prompt = lambda: None      # i dialoghi modali si provano a parte
 results = []
 
 
@@ -75,6 +76,19 @@ lp.go.click()
 check("creazione archivio", wait(lambda: vault.unlocked and win.stack.currentWidget() is win.main))
 check("file archivio creato e non in chiaro", os.path.isfile(common.VAULT_PATH))
 both(lambda: win, "02-vuoto")
+rk = vault.recovery_key
+check("alla creazione esiste una chiave di recupero", bool(rk) and len(rk) == 35 and vault.has_recovery_wrap())
+rd = RecoveryKeyDialog(win, win, True)
+rd.show()
+check("senza conferma non si può proseguire", not rd.cont.isEnabled() and rd.key.text() == rk)
+rd.ack.setChecked(True)
+check("con la conferma si può proseguire", rd.cont.isEnabled())
+for th in ("dark", "light"):
+    settings["theme"] = th
+    win.restyle()
+    shot(rd, f"15-chiave-recupero-{th}")
+rd.close()
+
 
 # 2) voci
 data = [("Gmail personale", "nico@example.com", "Xk9#mP2$vL8qRt4z", "https://mail.google.com", "Web", True, "Account principale"),
@@ -84,12 +98,43 @@ data = [("Gmail personale", "nico@example.com", "Xk9#mP2$vL8qRt4z", "https://mai
         ("Wi-Fi di casa", "", "Casa-Wifi-2026-Sicura", "", "Altro", False, "Router in salotto")]
 for t, u, p, url, c, f, n in data:
     vault.entries.append(new_entry(title=t, username=u, password=p, url=url, category=c, fav=f, notes=n))
+google = new_entry(title="Google", url="https://google.com", category="Web", fav=False, accounts=[
+    new_account(label="Personale", username="nico@gmail.com", password="Pr1vata-Lunga-2026!",
+                codes=[dict(code="1234 5678", used=False), dict(code="8765 4321", used=True), dict(code="1111 2222", used=False)]),
+    new_account(label="Lavoro", username="nico@azienda.it", password="Az!enda-Segreta-77"),
+    new_account(label="Vecchio account", username="nico.old@gmail.com", password="vecchia1")])
+vault.entries.append(google)
 vault.save()
 win.main.load()
-check("elenco mostra 5 voci", win.main.list.count() == 5)
+check("elenco mostra 6 voci", win.main.list.count() == 6)
 win.main.list.setCurrentRow(0)
 both(lambda: win, "03-elenco-dettaglio")
-win.main.detail._toggle_reveal(win.main.detail.scroll.widget().findChildren(type(win.main.new_btn))[2])
+# voce con più account e codici di recupero
+row = [i for i in range(win.main.list.count()) if win.main.list.item(i).text() == 'Google'][0]
+win.main.list.setCurrentRow(row)
+check('sottotitolo mostra il numero di account', win.main.list.item(row).data(Qt.UserRole + 1).startswith('3 account'))
+n0 = win.main.list.count()
+win.main.toggle_open(google["id"], True)
+check("la voce con più account si apre come cartella (+3 righe)", win.main.list.count() == n0 + 3 and win.main.list.item(row + 1).data(Qt.UserRole + 3) == google["accounts"][0]["id"])
+win.main.list.setCurrentRow(row + 2)
+check("scegliendo un account si vede la voce del sito", win.main.current_entry() is google and win.main.current_account_id() == google["accounts"][1]["id"])
+both(lambda: win, "03c-cartella-aperta")
+win.main.toggle_open(google["id"], False)
+check("richiudendo la cartella la selezione torna sul sito", win.main.list.count() == n0 and win.main.current_account_id() is None and win.main.current_entry() is google)
+def btns(tip): return [b for b in win.main.detail.scroll.widget().findChildren(QPushButton) if b.toolTip() == tip]
+check('tre account nel dettaglio', len(btns('Mostra la password')) == 3)
+btns('Mostra i codici')[0].click()
+check('codici nascosti finché non li mostri', len(btns('Segna come usato')) == 2 and len(btns('Segna come non usato')) == 1)
+both(lambda: win, '03b-account-codici')
+btns('Segna come usato')[0].click()
+check('codice segnato come usato (e salvato)', google['accounts'][0]['codes'][0]['used'] is True)
+check('il dettaglio resta sullo stesso account dopo il salvataggio', len(btns('Mostra la password')) == 3 and len(btns('Segna come non usato')) == 2)
+btns('Mostra la password')[1].click()
+win.main.search.setText('azienda')
+check('la ricerca trova anche negli account', win.main.list.count() == 1)
+win.main.search.clear()
+win.main.list.setCurrentRow(0)
+btns('Mostra la password')[0].click()
 shot(win, "04-password-visibile")
 
 # 3) ricerca
@@ -107,8 +152,8 @@ win.main.set_filter(("all", None))
 
 # 4) copia con svuotamento appunti
 e = vault.entries[0]
-win.copy(e["password"], "Password")
-check("password negli appunti", QGuiApplication.clipboard().text() == e["password"])
+win.copy(e["accounts"][0]["password"], "Password")
+check("password negli appunti", QGuiApplication.clipboard().text() == e["accounts"][0]["password"])
 wait(lambda: False, 0.5)
 shot(win, "06-toast")
 
@@ -124,17 +169,25 @@ check("annulla ripristina la voce", len(vault.entries) == n0)
 # 6) dialoghi
 d = EntryDialog(win, settings, vault.categories())
 d.show()
-d.gen_btn.setChecked(True)
-d.gen.use_btn.click()
-check("generatore riempie la password", len(d.pw.text()) == settings["gen_length"])
+ed = d.editors[0]
+ed.gen.click()
+check("generatore riempie la password", len(ed.pw.text()) == settings["gen_length"])
+d._add_account(None, True)
+check("si può aggiungere un secondo account", len(d.editors) == 2 and d.editors[0].rm.isVisibleTo(d))
+d.editors[1].user.setText("secondo@example.com")
+d.editors[1].codes.setPlainText("aaa\nbbb\naaa")
 d.title.setText("")
 d._save()
 check("titolo vuoto segnalato", not d.error.isHidden() or d.error.isVisible())
 d.title.setText("Nuova voce")
+data_new = d.result_data()
+check("risultato con 2 account e codici senza doppioni", len(data_new["accounts"]) == 2 and len(data_new["accounts"][1]["codes"]) == 2)
+d._remove_account(d.editors[1])
+check("rimozione account", len(d.editors) == 1 and not d.editors[0].rm.isVisibleTo(d))
+d._add_account(None)
 for th in ("dark", "light"):
     settings["theme"] = th
     win.restyle()
-    d.gen_btn.setChecked(True)
     shot(d, f"08-dialog-voce-{th}")
 d.close()
 for cls, nm in ((lambda: SettingsDialog(win, win), "09-impostazioni"), (lambda: AboutDialog(win), "10-informazioni"),
@@ -150,10 +203,11 @@ for cls, nm in ((lambda: SettingsDialog(win, win), "09-impostazioni"), (lambda: 
 # 7) import / export CSV
 csv_path = os.path.join(home, "in.csv")
 with open(csv_path, "w", encoding="utf-8-sig") as f:
-    f.write("name,url,username,password\nImportata,https://x.it,me,pw123\nGmail personale,https://mail.google.com,nico@example.com,Xk9#mP2$vL8qRt4z\n")
+    f.write("name,url,username,password,label,recovery_codes\nImportata,https://x.it,me,pw123,,\nGmail personale,https://mail.google.com,nico@example.com,Xk9#mP2$vL8qRt4z,,\nGitHub,https://github.com,secondo-utente,pw-2,Secondo,abc def\n")
 before = len(vault.entries)
 win.import_csv(csv_path)
-check("import CSV aggiunge e salta i doppioni", len(vault.entries) == before + 1)
+gh = [e for e in vault.entries if e["title"] == "GitHub"][0]
+check("import CSV: nuova voce, doppioni saltati, righe dello stesso sito unite come account", len(vault.entries) == before + 1 and len(gh["accounts"]) == 2 and len(gh["accounts"][1]["codes"]) == 2)
 
 # 8) blocco, password errata, sblocco
 win.lock()
@@ -175,11 +229,55 @@ win._last_activity -= 120
 win._check_idle()
 check("auto-blocco per inattività", not vault.unlocked)
 
+# 9b) password dimenticata -> chiave di recupero
+settings["theme"] = "light"
+win.restyle()
+win._show_lock()
+check("link 'Password dimenticata?' visibile", lp.forgot.isVisibleTo(lp))
+shot(win, "16-password-dimenticata-link")
+rs = ResetDialog(win, vault)
+rs.show()
+rs.key.setText("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA")
+rs.new.setText("nuova-master-lunga-99")
+rs.rep.setText("nuova-master-lunga-99")
+rs._go()
+check("chiave di recupero sbagliata rifiutata", wait(lambda: "non è corretta" in rs.msg.text()) and not vault.unlocked)
+shot(rs, "17-reset-errore")
+rs.key.setText(rk.lower())
+rs._go()
+check("reset con la chiave giusta apre l'archivio", wait(lambda: vault.unlocked and rs.result() == 1))
+check("dati intatti dopo il reset", len(vault.entries) == before + 1)
+win.lock()
+lp.pw.setText("frase-molto-lunga-123"); lp.go.click()
+check("la vecchia master non funziona più", wait(lambda: "errata" in lp.error.text()) and not vault.unlocked)
+wait(lambda: lp.go.isEnabled(), 3)
+lp.pw.setText("nuova-master-lunga-99"); lp.go.click()
+check("la nuova master funziona", wait(lambda: vault.unlocked and len(vault.entries) == before + 1))
+ask = AskPasswordDialog(win, vault, "Per vedere la chiave serve di nuovo la master password.")
+ask.show(); ask.pw.setText("sbagliata"); ask._go()
+check("richiesta master rifiuta la password errata", wait(lambda: "errata" in ask.msg.text()))
+ask.pw.setText("nuova-master-lunga-99"); ask._go()
+check("richiesta master accetta quella giusta", wait(lambda: ask.result() == 1))
+# nessun segreto in chiaro in nessun file dell'app
+blob = b""
+for root, _, files in os.walk(home):
+    for f in files:
+        if f.endswith(".csv"):
+            continue          # il CSV d'import è un file di prova creato dal test, non dell'app
+        blob += open(os.path.join(root, f), "rb").read()
+for secret in ("frase-molto-lunga-123", "nuova-master-lunga-99", "Xk9#mP2$vL8qRt4z", "Pr1vata-Lunga-2026!", rk, rk.replace("-", ""), "nico@gmail.com"):
+    check(f"segreto non presente in nessun file: {secret[:12]}…", secret.encode() not in blob)
+win.lock()
+
 # 10) archivio danneggiato
 vault_path = common.VAULT_PATH
+import shutil
+shutil.copy2(vault_path, vault_path + ".bak")      # dopo un cambio password la vecchia copia viene eliminata: ne serve una valida
 open(vault_path, "w").write("{rotto")
+wait(lambda: lp.go.isEnabled(), 3)
 lp.pw.setText("qualsiasi")
 lp.go.click()
+wait(lambda: bool(lp.error.text()), 5)
 check("archivio danneggiato: errore comprensibile + ripristino", wait(lambda: "danneggiato" in lp.error.text() or "illeggibile" in lp.error.text())
       and not lp.restore.isHidden())
 shot(win, "14-archivio-danneggiato")

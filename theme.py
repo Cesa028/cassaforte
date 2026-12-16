@@ -246,6 +246,7 @@ QPushButton#dangerghost {{ background: transparent; border: 1px solid transparen
 QPushButton#dangerghost:hover {{ background: {P.danger_bg}; border-color: {P.danger_bd}; }}
 QPushButton#dangerghost:focus {{ border: 1px solid {P.danger_text}; }}
 QLabel#mono {{ font-family: {MONO_FAMILY}; font-size: 11pt; }}
+QLabel#mono_used {{ font-family: {MONO_FAMILY}; font-size: 11pt; color: {P.dim}; text-decoration: line-through; }}
 QLabel#err {{ color: {P.err}; }}
 QLabel#ok {{ color: {P.ok}; }}
 QListWidget#entries::item {{ border: none; }}

@@ -2,7 +2,8 @@
 
 ## Come funziona
 - **Cifratura**: AES-256-GCM (autenticata: qualsiasi modifica al file viene rilevata).
-- **Chiave**: derivata dalla master password con scrypt (N=2^16, r=8, p=1, salt casuale da 16 byte). La master password non viene mai salvata.
+- **Chiavi** (formato 2): una chiave dati casuale da 256 bit cifra l'archivio (AES-256-GCM). Questa chiave è a sua volta cifrata due volte: con la master password e con la chiave di recupero (scrypt N=2^16, r=8, p=1, salt casuale da 16 byte ciascuna). Né la master password né la chiave dati sono mai scritte su disco. Cambiando la master la chiave dati viene rigenerata, quindi una vecchia copia del file non apre i dati attuali.
+- **Recupero**: la chiave di recupero (150 bit casuali) si vede una volta alla creazione e poi solo reinserendo la master. Non si usa l'email: l'app non ha server e non si connette alla rete, quindi un reset via email non si può fare senza aggiungere un servizio esterno che dovrebbe conoscere i tuoi dati di accesso.
 - **Dati**: tutto resta in `%APPDATA%\Cassaforte`. Nessun account, nessuna rete: l'app non fa connessioni.
 - **Appunti**: le password copiate non entrano nella cronologia di Windows e vengono svuotate dopo 30 s, al blocco e all'uscita.
 - **Blocco**: per inattività e quando la finestra viene ridotta a icona; alla chiusura la chiave in memoria viene scartata.
