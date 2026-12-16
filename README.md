@@ -1,0 +1,34 @@
+# Cassaforte
+
+Gestore di password per Windows: semplice, cifrato e **solo sul tuo computer** (nessun account, nessun cloud).
+
+## Cosa fa
+- Archivio protetto da una **master password**: cifratura AES-256-GCM, chiave derivata con scrypt (N=2^16).
+- Voci con nome, utente, password, sito, categoria, note e preferiti; ricerca immediata.
+- Generatore di password casuali sicuri e indicatore di robustezza.
+- Copia con **svuotamento automatico degli appunti** (30 s di default) ed esclusione dalla cronologia di Windows.
+- **Blocco automatico** per inattività e quando riduci la finestra a icona.
+- Importa/esporta CSV (formato compatibile con i principali browser), backup dell'archivio, copia di sicurezza automatica.
+- Tema chiaro/scuro (segue il sistema), tastiera completa.
+
+## Scorciatoie
+`Ctrl+N` nuova voce · `Ctrl+F` cerca · `Ctrl+E` modifica · `Canc` elimina (con *Annulla*) · `Ctrl+B` copia utente ·
+`Ctrl+Maiusc+C` copia password · `Ctrl+G` generatore · `Ctrl+L` blocca · `Ctrl+,` impostazioni
+
+## Sicurezza (in breve)
+- La master password non viene mai salvata. Se la dimentichi i dati **non sono recuperabili**.
+- Il file `%APPDATA%\Cassaforte\cassaforte.vault` contiene solo dati cifrati e autenticati: ogni modifica viene rilevata.
+- Dopo una password errata c'è una breve pausa; l'ultima versione valida viene conservata in `cassaforte.vault.bak`.
+- Un file CSV esportato **non è cifrato**: cancellalo appena non ti serve.
+- Non protegge da un computer già compromesso (keylogger, malware con accesso alla memoria).
+
+## Sviluppo
+```
+pip install PySide6 cryptography pytest
+python Cassaforte.pyw             # avvio
+python -m pytest tests            # test della cifratura e del generatore
+python tests/ui_check.py shots    # verifica dell'interfaccia + screenshot nei due temi
+python build.py                   # installer (serve Inno Setup 6)
+```
+
+© 2026 Cesa028 — Licenza MIT. Componenti di terze parti: vedi `licenses/THIRD-PARTY-NOTICES.txt`.

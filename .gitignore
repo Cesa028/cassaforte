@@ -1,0 +1,11 @@
+build/
+dist/
+__pycache__/
+.pytest_cache/
+tests/shots/
+*.log
+*.tmp
+*.vault
+*.vault.bak
+
+.omc/

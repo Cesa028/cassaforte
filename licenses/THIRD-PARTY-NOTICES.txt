@@ -1,0 +1,43 @@
+Cassaforte — componenti di terze parti / Third-party components
+================================================================
+
+Cassaforte è distribuito con licenza MIT (vedi LICENSE.txt).
+Cassaforte is MIT-licensed (see LICENSE.txt). It bundles the following components,
+each under its own license; the full texts are in this "licenses" folder.
+
+
+1) Qt 6 / PySide6 / Shiboken6  —  Qt6*.dll, PySide6, shiboken6
+-------------------------------------------------------------------------------
+Licenza / License:  GNU LGPL v3 — vedi LGPL-3.0.txt (e GPL-3.0.txt, da cui deriva)
+Copyright:          © The Qt Company Ltd. e contributori
+Sito / Website:     https://www.qt.io  ·  https://doc.qt.io/qtforpython/
+Sorgenti / Source:  https://code.qt.io/cgit/qt/  ·  https://code.qt.io/cgit/pyside/pyside-setup.git/
+
+Le librerie Qt sono collegate dinamicamente e installate come file .dll separati
+(cartella "_internal\PySide6"): possono essere sostituite con versioni compatibili.
+Il sorgente di Cassaforte è nella cartella "source". / The Qt libraries are dynamically
+linked as separate .dll files and can be replaced; the application source is in "source".
+
+
+2) cryptography
+-------------------------------------------------------------------------------
+Licenza / License:  Apache-2.0 oppure/or BSD-3-Clause — vedi cryptography-LICENSE.APACHE.txt
+                    e cryptography-LICENSE.BSD.txt
+Copyright:          © Python Cryptographic Authority e contributori
+Sito / Website:     https://cryptography.io
+Include OpenSSL (licenza Apache-2.0), usato per AES-256-GCM e scrypt.
+
+
+3) Lucide (icone / icons)
+-------------------------------------------------------------------------------
+Licenza / License:  ISC — vedi Lucide-ISC.txt
+Sito / Website:     https://lucide.dev
+
+
+4) Python 3.13 e PyInstaller
+-------------------------------------------------------------------------------
+Python: Python Software Foundation License — vedi Python-LICENSE.txt
+PyInstaller (usato per creare l'eseguibile): GPL v2 con eccezione per i programmi
+generati, che restano sotto la propria licenza. / PyInstaller: GPL v2 with the
+bootloader exception, so the generated executable keeps its own license.
+Microsoft Visual C++ Runtime: file ridistribuibili Microsoft.
