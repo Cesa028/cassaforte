@@ -57,3 +57,7 @@ Apri una segnalazione privata su GitHub (Security > Report a vulnerability) oppu
 - Numero, CVC, PIN e Key6 sono nascosti finché non si preme l'occhio; la copia negli appunti si cancella da sola come per le password. Il numero non è ricercabile.
 - L'esportazione CSV **non include mai le carte**.
 - Cassaforte per Android 1.0.0 conserva i dati delle carte quando salva l'archivio, ma le mostra come voci senza dettagli: la gestione delle carte arriverà anche lì.
+
+## Aspetto (v1.7.0)
+
+- Solo grafica: nuovo stile in tema chiaro e scuro, senza modifiche a cifratura, formato dell'archivio o rete.

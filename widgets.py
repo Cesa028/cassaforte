@@ -31,7 +31,26 @@ def icon_button(icon, tip, color="text2"):
     return b
 
 
+_ACRONYMS = {"CVC", "PIN", "KEY6", "URL", "CSV", "SHA", "TPM"}
+
+
+def sentence_case(text: str) -> str:
+    """«NOME DEL SITO» -> «Nome del sito» (le didascalie in maiuscolo non sono nello stile Apple)."""
+    head, sep, tail = text.partition(" · ")
+    core = head.strip()
+    if len(core) < 3 or not core.isupper():
+        return text
+    words = [w if w in _ACRONYMS else w.lower() for w in head.split(" ")]
+    out = " ".join(words)
+    lead = head[:len(head) - len(head.lstrip())]
+    out = lead + out.lstrip()
+    out = out[:len(lead)] + out[len(lead):len(lead) + 1].upper() + out[len(lead) + 1:] if out.strip() and out.strip().split(" ")[0] not in _ACRONYMS else out
+    return out + sep + tail
+
+
 def label(text="", name=None, wrap=False):
+    if name == "small":
+        text = sentence_case(text)
     l = QLabel(text)
     if name:
         l.setObjectName(name)

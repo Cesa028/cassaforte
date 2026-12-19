@@ -110,6 +110,12 @@ def write_assets(folder):
         f.write(svg("chevron-down", "muted", 2.4))
     with open(os.path.join(folder, "check.svg"), "w", encoding="utf-8") as f:
         f.write(svg("check", "#ffffff", 3.2))
+    for name, track, knob_x in (("switch-off", P.switch_off, 3), ("switch-on", P.on, 19), ("switch-on-dim", P.on + "80", 19)):
+        with open(os.path.join(folder, name + ".svg"), "w", encoding="utf-8") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="42" height="26" viewBox="0 0 42 26">'
+                    f'<rect width="42" height="26" rx="13" fill="{track}"/>'
+                    f'<circle cx="{knob_x + 10}" cy="14" r="10" fill="#000" opacity=".14"/>'
+                    f'<circle cx="{knob_x + 10}" cy="13" r="10" fill="#ffffff"/></svg>')
 
 
 def app_icon_pixmap(size=256):

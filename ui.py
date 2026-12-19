@@ -274,9 +274,9 @@ class NavButton(QPushButton):
 
     def _paint_icon(self):
         on = self.isChecked()
-        self.ic.setPixmap(icons.pixmap(self._icon_name, "#ffffff" if on else "accent_text", 18))
-        self.tx.setStyleSheet(f"color: {P.on_accent}; font-weight: 600;" if on else "")
-        self.ct.setStyleSheet(f"color: {P.on_accent};" if on else "")
+        self.ic.setPixmap(icons.pixmap(self._icon_name, "accent_text", 18))
+        self.tx.setStyleSheet("font-weight: 600;" if on else "")
+        self.ct.setStyleSheet(f"color: {P.accent_text};" if on else "")
 
 
 # --------------------------------------------------------------------------- #
