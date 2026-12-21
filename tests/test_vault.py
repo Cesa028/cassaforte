@@ -1,4 +1,4 @@
-import json, os, sys, tempfile
+import json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 import base64
@@ -111,7 +111,6 @@ def test_accounts_and_codes_roundtrip(tmp_path):
 
 
 # ---------------- formato 2: chiave di recupero ----------------
-import base64
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -140,8 +139,10 @@ def test_reset_password_with_recovery_key(tmp_path):
     with pytest.raises(WrongPassword):
         z.unlock("master-dimenticata-1")
     z.unlock("nuova-master-lunga-2")
-    assert z.entries[0]["title"] == "Banca" and z.recovery_key == rk     # la chiave di recupero resta valida
-    y = mk(tmp_path); y.reset_with_recovery(rk, "ancora-un-altra-master-3")
+    assert z.entries[0]["title"] == "Banca" and z.recovery_key != rk     # la chiave di recupero viene rinnovata
+    y = mk(tmp_path)
+    with pytest.raises(WrongRecoveryKey):                                # la vecchia chiave non vale più
+        y.reset_with_recovery(rk, "ancora-un-altra-master-3")
 
 
 def test_old_copy_and_old_password_cannot_open_new_data(tmp_path):
@@ -233,12 +234,15 @@ def test_passkey_roundtrip(tmp_path):
     w.unlock_passkey(secret)
     assert w.entries[0]["accounts"][0]["password"] == "pw-segreta"
     assert w.verify("master-1")                                           # la master resta usabile
-    w.change_master("master-2")                                           # cambio master dopo sblocco con passkey
+    fresh = (cid, os.urandom(32), os.urandom(32))                         # nuovo sale e nuovo segreto (Windows Hello)
+    w.change_master("master-2", fresh)                                    # cambio master dopo sblocco con passkey
     x = Vault(v.path)
     x.unlock("master-2")
     assert x.passkey is not None
     y = Vault(v.path)
-    y.unlock_passkey(secret)                                              # la passkey funziona ancora
+    with pytest.raises(WrongPassword):
+        y.unlock_passkey(secret)                                          # il vecchio segreto non apre più nulla
+    y.unlock_passkey(fresh[2])
     assert y.entries[0]["title"] == "Sito"
 
 
@@ -255,18 +259,59 @@ def test_passkey_wrong_secret_and_disable(tmp_path):
     Vault(v.path).unlock("master-1")
 
 
-def test_passkey_survives_recovery_reset_and_rotation(tmp_path):
+def test_recovery_reset_drops_passkey_and_new_recovery_key_keeps_it(tmp_path):
     v = _pk_vault(tmp_path)
     secret = os.urandom(32)
     v.enable_passkey(os.urandom(32), os.urandom(32), secret)
     rk = v.recovery_key
     v.new_recovery_key()
+    assert rk != v.recovery_key
+    Vault(v.path).unlock_passkey(secret)                                  # nuova chiave di recupero: la passkey resta
     w = Vault(v.path)
     w.reset_with_recovery(v.recovery_key, "nuova-master")
-    z = Vault(v.path)
-    z.unlock_passkey(secret)
-    assert z.verify("nuova-master")
-    assert rk != v.recovery_key
+    assert Vault(v.path).passkey_info() is None                           # il reset toglie la passkey
+    with pytest.raises(VaultError):
+        Vault(v.path).unlock_passkey(secret)
+
+
+def test_revocation_old_copy_with_old_master_opens_nothing_after_change(tmp_path):
+    """La vecchia copia (con vecchia master) contiene chiave di recupero e segreto passkey di allora: nessuno deve aprire il file nuovo."""
+    v = _pk_vault(tmp_path)
+    secret = os.urandom(32)
+    v.enable_passkey(os.urandom(32), os.urandom(32), secret)
+    old = open(v.path, "rb").read()
+    old_rk = v.recovery_key
+    v.change_master("master-nuova-2")
+    copy = tmp_path / "vecchia.vault"
+    copy.write_bytes(old)
+    o = Vault(str(copy)); o.unlock("master-1")
+    leaked_rk, leaked_pk = o.recovery_key, o.passkey
+    assert leaked_rk == old_rk and leaked_pk is not None
+    n = Vault(v.path)
+    with pytest.raises(WrongRecoveryKey):
+        n.reset_with_recovery(leaked_rk, "x-master-lunga-9")
+    with pytest.raises(VaultError):
+        Vault(v.path).unlock_passkey(base64.b64decode(leaked_pk["secret"]))
+    assert "mkek" not in (leaked_pk or {})
+
+
+def test_concurrent_saves_keep_vault_readable(tmp_path):
+    import threading
+    v = _pk_vault(tmp_path)
+    errs = []
+    def rot():
+        try:
+            for _ in range(3): v.new_recovery_key()
+        except Exception as exc: errs.append(exc)
+    def sav():
+        try:
+            for _ in range(15): v.save()
+        except Exception as exc: errs.append(exc)
+    ts = [threading.Thread(target=rot), threading.Thread(target=sav)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not errs
+    w = Vault(v.path); w.unlock("master-1")
+    assert w.entries[0]["title"] == "Sito"
 
 
 def test_card_roundtrip_and_encrypted(tmp_path):

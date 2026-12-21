@@ -4,8 +4,9 @@ Un'unica chiave dati casuale (DK, 256 bit) cifra tutto con AES-256-GCM. La DK vi
 chiavi indipendenti, entrambe derivate con scrypt:
   - la master password dell'utente;
   - la chiave di recupero (mostrata una sola volta all'utente; nel file resta solo cifrata dentro l'archivio).
-Né la master password né la DK sono mai scritte su disco. Cambiare password o chiave ruota la DK, così una vecchia
-copia del file con la vecchia password non apre più i dati correnti.
+Né la master password né la DK sono mai scritte su disco. Cambiare password o chiave ruota la DK. Cambiare la master
+rinnova anche la chiave di recupero e il segreto della passkey: nel contenuto cifrato di una vecchia copia ci sono la
+chiave di recupero e il segreto della passkey di allora, e chi apre quella copia con la vecchia master li troverebbe.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import json
 import os
 import secrets
 import shutil
+import tempfile
+import threading
 import time
 import uuid
 
@@ -139,6 +142,17 @@ def migrate(e: dict) -> bool:
     return changed
 
 
+def _locked(fn):
+    """Un solo thread alla volta modifica lo stato dell'archivio o lo salva (rotazioni in sfondo + salvataggi dell'interfaccia)."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        with self._lock:
+            return fn(self, *a, **k)
+    return wrapper
+
+
 class Vault:
     def __init__(self, path: str):
         self.path = path
@@ -153,6 +167,7 @@ class Vault:
         self._rwrap: dict | None = None
         self.passkey: dict | None = None      # {id, salt, secret} in base64; vive solo dentro il contenuto cifrato
         self._pwrap: dict | None = None
+        self._lock = threading.RLock()
 
     # ---- stato ----
     @property
@@ -185,25 +200,39 @@ class Vault:
             return False
 
     # ---- avvolgimento della chiave dati ----
-    def _set_dk(self, dk: bytes):
+    def _wrap_master(self, dk: bytes, mkek: bytes) -> dict:
         nonce = os.urandom(12)
-        self._mwrap = dict(kdf=self._mkdf, nonce=_b64(nonce), data=_b64(AESGCM(self._mkek).encrypt(nonce, dk, AAD_MASTER)))
-        self._rwrap = None
-        if self.recovery_key:
-            salt = os.urandom(16)
-            kek = _derive(normalize_recovery_key(self.recovery_key), salt)
-            rn = os.urandom(12)
-            self._rwrap = dict(kdf=dict(n=KDF_N, r=KDF_R, p=KDF_P, salt=_b64(salt)), nonce=_b64(rn),
-                               data=_b64(AESGCM(kek).encrypt(rn, dk, AAD_RECOVERY)))
-        self._pwrap = None
-        if self.passkey:
-            pn = os.urandom(12)
-            self._pwrap = dict(id=self.passkey["id"], salt=self.passkey["salt"], nonce=_b64(pn),
-                               data=_b64(AESGCM(base64.b64decode(self.passkey["secret"])).encrypt(pn, dk, AAD_PASSKEY)))
-        self._dk = dk
+        return dict(kdf=self._mkdf, nonce=_b64(nonce), data=_b64(AESGCM(mkek).encrypt(nonce, dk, AAD_MASTER)))
 
+    def _wrap_recovery(self, dk: bytes, recovery_key: str | None):
+        if not recovery_key:
+            return None
+        salt = os.urandom(16)
+        kek = _derive(normalize_recovery_key(recovery_key), salt)
+        rn = os.urandom(12)
+        return dict(kdf=dict(n=KDF_N, r=KDF_R, p=KDF_P, salt=_b64(salt)), nonce=_b64(rn),
+                    data=_b64(AESGCM(kek).encrypt(rn, dk, AAD_RECOVERY)))
+
+    @staticmethod
+    def _wrap_passkey(dk: bytes, pk: dict | None):
+        if not pk:
+            return None
+        pn = os.urandom(12)
+        return dict(id=pk["id"], salt=pk["salt"], nonce=_b64(pn),
+                    data=_b64(AESGCM(base64.b64decode(pk["secret"])).encrypt(pn, dk, AAD_PASSKEY)))
+
+    def _set_dk(self, dk: bytes):
+        """Avvolge la DK con tutti i fattori. Prepara tutto in variabili locali e assegna alla fine."""
+        if self._mkek is None:
+            raise VaultError("Serve la master password per questa operazione.")
+        mw = self._wrap_master(dk, self._mkek)
+        rw = self._wrap_recovery(dk, self.recovery_key)
+        pw = self._wrap_passkey(dk, self.passkey)
+        self._mwrap, self._rwrap, self._pwrap, self._dk = mw, rw, pw, dk
+
+    @_locked
     def _rotate(self, new_master: str | None = None, new_recovery: bool = False):
-        """Nuova DK (e, se richiesto, nuova master o nuova chiave di recupero) e salvataggio."""
+        """Nuova DK (e, se richiesto, nuova master e/o nuova chiave di recupero) e salvataggio."""
         if new_master is not None:
             salt = os.urandom(16)
             self._mkdf = dict(n=KDF_N, r=KDF_R, p=KDF_P, salt=_b64(salt))
@@ -215,6 +244,7 @@ class Vault:
         self._drop_backup()        # la copia precedente è avvolta con la VECCHIA password/chiave
 
     # ---- ciclo di vita ----
+    @_locked
     def create(self, master: str):
         salt = os.urandom(16)
         self._mkdf = dict(n=KDF_N, r=KDF_R, p=KDF_P, salt=_b64(salt))
@@ -231,12 +261,15 @@ class Vault:
             payload = json.loads(plain.decode("utf-8"))
             icons = payload.get("icons")
             pk = payload.get("passkey")
-            if not (isinstance(pk, dict) and all(isinstance(pk.get(k), str) for k in ("id", "salt", "secret", "mkek"))):
+            if not (isinstance(pk, dict) and all(isinstance(pk.get(k), str) for k in ("id", "salt", "secret"))):
                 pk = None
+            else:
+                pk = {k: pk[k] for k in ("id", "salt", "secret")}        # `mkek` delle versioni 1.5-1.7 non si usa più
             return payload["entries"], payload.get("recovery_key"), icons if isinstance(icons, dict) else {}, pk
         except (InvalidTag, KeyError, ValueError, TypeError, binascii.Error) as exc:
             raise CorruptVault("Il contenuto dell'archivio è danneggiato.") from exc
 
+    @_locked
     def unlock(self, master: str):
         doc = self._read()
         fmt = doc.get("format")
@@ -266,6 +299,7 @@ class Vault:
         if any([migrate(e) for e in self.entries]):        # voci create da una versione precedente
             self.save()
 
+    @_locked
     def _unlock_v1(self, doc: dict, master: str):
         """Archivio del formato 1 (chiave derivata direttamente dalla master): si apre e si converte."""
         try:
@@ -289,6 +323,7 @@ class Vault:
         self.save()
         self.upgraded = True
 
+    @_locked
     def reset_with_recovery(self, recovery_key: str, new_master: str):
         """Password dimenticata: apre l'archivio con la chiave di recupero e imposta una nuova master password."""
         doc = self._read()
@@ -313,8 +348,10 @@ class Vault:
         self.entries, self.recovery_key, self.icons, self.passkey = entries, rk, icons, pk
         for e in self.entries:
             migrate(e)
-        self._rotate(new_master=new_master)
+        self.passkey = None                       # il segreto della passkey stava nel contenuto cifrato: si rifà da capo
+        self._rotate(new_master=new_master, new_recovery=True)
 
+    @_locked
     def lock(self):
         self._dk = self._mkek = self._mwrap = self._rwrap = self._pwrap = None
         self.passkey = None
@@ -322,18 +359,79 @@ class Vault:
         self.entries = []
         self.icons = {}
 
+    @_locked
     def verify(self, master: str) -> bool:
-        salt = base64.b64decode(self._mkdf["salt"])
-        k = _derive(master, salt, self._mkdf["n"], self._mkdf["r"], self._mkdf["p"])
-        return hmac.compare_digest(k, self._mkek)
+        """Controlla la master. Dopo uno sblocco con passkey (senza master) la ricava e la tiene per le rotazioni."""
+        m = self._mwrap
+        if not self._mkdf or not m:
+            return False
+        try:
+            k = _derive(master, base64.b64decode(self._mkdf["salt"]), self._mkdf["n"], self._mkdf["r"], self._mkdf["p"])
+        except (KeyError, TypeError, ValueError, binascii.Error):
+            return False
+        if self._mkek is not None:
+            return hmac.compare_digest(k, self._mkek)
+        try:
+            AESGCM(k).decrypt(base64.b64decode(m["nonce"]), base64.b64decode(m["data"]), AAD_MASTER)
+        except (InvalidTag, KeyError, TypeError, ValueError, binascii.Error):
+            return False
+        self._mkek = k
+        return True
 
-    def change_master(self, new_master: str):
-        self._rotate(new_master=new_master)
+    @property
+    def has_master_key(self) -> bool:
+        return self._mkek is not None
 
+    @_locked
+    def change_master(self, new_master: str, passkey: tuple | None = None):
+        """Nuova master. Rinnova anche la chiave di recupero (da mostrare all'utente) e il segreto della passkey:
+        `passkey` = (id, sale, segreto) già rigenerati da Windows Hello, oppure None per togliere la passkey."""
+        self.passkey = None
+        if passkey is not None:
+            cid, salt, secret = passkey
+            if len(secret) != 32:
+                raise VaultError("Segreto della passkey non valido.")
+            self.passkey = dict(id=_b64(cid), salt=_b64(salt), secret=_b64(secret))
+        self._rotate(new_master=new_master, new_recovery=True)
+
+    @_locked
     def new_recovery_key(self) -> str:
         """Genera (o sostituisce) la chiave di recupero. La vecchia smette di funzionare."""
         self._rotate(new_recovery=True)
         return self.recovery_key
+
+    @_locked
+    def save(self):
+        if not self.unlocked:
+            raise VaultError("Archivio bloccato.")
+        nonce = os.urandom(12)
+        body = {"entries": self.entries, "recovery_key": self.recovery_key, "icons": self.icons}
+        if self.passkey and self._pwrap:
+            body["passkey"] = dict(self.passkey)
+        plain = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        wraps = dict(master=self._mwrap)
+        if self._rwrap:
+            wraps["recovery"] = self._rwrap
+        if self.passkey and self._pwrap:
+            wraps["passkey"] = self._pwrap
+        doc = dict(format=FORMAT, app="cassaforte", wraps=wraps, nonce=_b64(nonce),
+                   data=_b64(AESGCM(self._dk).encrypt(nonce, plain, AAD_DATA)))
+        folder = os.path.dirname(os.path.abspath(self.path))
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".cassaforte-", suffix=".tmp")      # nome unico: niente scritture sovrapposte
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(doc))
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.isfile(self.path):
+                shutil.copy2(self.path, self.backup_path)       # copia di sicurezza dell'ultima versione valida
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
 
     # ---- passkey ----
     def passkey_info(self):
@@ -344,19 +442,23 @@ class Vault:
         except (VaultError, KeyError, TypeError, ValueError, binascii.Error):
             return None
 
+    @_locked
     def enable_passkey(self, cred_id: bytes, salt: bytes, secret: bytes):
-        if not self.unlocked or self._mkek is None:
+        if not self.unlocked:
             raise VaultError("Archivio bloccato.")
         if len(secret) != 32:
             raise VaultError("Segreto della passkey non valido.")
         self.passkey = dict(id=_b64(cred_id), salt=_b64(salt), secret=_b64(secret))
-        self._set_dk(self._dk)
+        self._pwrap = self._wrap_passkey(self._dk, self.passkey)
         self.save()
 
+    @_locked
     def disable_passkey(self):
+        """Toglie la passkey e ruota la chiave dati (serve la master: verify() prima, se lo sblocco era con passkey)."""
         self.passkey = None
         self._rotate()          # nuova chiave dati: la vecchia avvolta dalla passkey non apre più niente
 
+    @_locked
     def unlock_passkey(self, secret: bytes):
         doc = self._read()
         if doc.get("format") != FORMAT:
@@ -375,47 +477,21 @@ class Vault:
         entries, rk, icons, pk = self._load_payload(doc, dk)
         if not pk:
             raise CorruptVault("Il contenuto dell'archivio è danneggiato.")
-        try:
-            mkek = base64.b64decode(pk["mkek"])
-        except (ValueError, binascii.Error) as exc:
-            raise CorruptVault("Il contenuto dell'archivio è danneggiato.") from exc
         self.entries, self.recovery_key, self.icons = entries, rk, icons
-        self.passkey = {k: pk[k] for k in ("id", "salt", "secret")}
-        self._mkdf, self._mkek, self._dk = dict(m["kdf"]), mkek, dk
+        self.passkey = pk
+        self._mkdf, self._mkek, self._dk = dict(m["kdf"]), None, dk      # la master non c'è: serve per le rotazioni
         self._mwrap, self._rwrap, self._pwrap = m, doc["wraps"].get("recovery"), w
         if any([migrate(e) for e in self.entries]):
             self.save()
 
-    def save(self):
-        if not self.unlocked:
-            raise VaultError("Archivio bloccato.")
-        nonce = os.urandom(12)
-        body = {"entries": self.entries, "recovery_key": self.recovery_key, "icons": self.icons}
-        if self.passkey and self._mkek:
-            body["passkey"] = dict(self.passkey, mkek=_b64(self._mkek))
-        plain = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        wraps = dict(master=self._mwrap)
-        if self.passkey and self._pwrap:
-            wraps["passkey"] = self._pwrap
-        if self._rwrap:
-            wraps["recovery"] = self._rwrap
-        doc = dict(format=FORMAT, app="cassaforte", wraps=wraps, nonce=_b64(nonce),
-                   data=_b64(AESGCM(self._dk).encrypt(nonce, plain, AAD_DATA)))
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(json.dumps(doc))
-            f.flush()
-            os.fsync(f.fileno())
-        if os.path.isfile(self.path):
-            shutil.copy2(self.path, self.backup_path)       # copia di sicurezza dell'ultima versione valida
-        os.replace(tmp, self.path)
-
+    @_locked
     def _drop_backup(self):
         try:
             os.remove(self.backup_path)
         except OSError:
             pass
 
+    @_locked
     def restore_backup(self):
         shutil.copy2(self.backup_path, self.path)
 
@@ -423,20 +499,24 @@ class Vault:
     def categories(self) -> list[str]:
         return sorted({e["category"] for e in self.entries if e.get("category")}, key=str.lower)
 
+    @_locked
     def add(self, e: dict):
         self.entries.append(e)
         self.save()
 
+    @_locked
     def update(self, e: dict):
         e["modified"] = time.time()
         self.save()
 
+    @_locked
     def remove(self, e: dict) -> int:
         i = self.entries.index(e)
         del self.entries[i]
         self.save()
         return i
 
+    @_locked
     def insert(self, i: int, e: dict):
         self.entries.insert(i, e)
         self.save()

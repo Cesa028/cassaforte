@@ -2,7 +2,7 @@
 
 ## Come funziona
 - **Cifratura**: AES-256-GCM (autenticata: qualsiasi modifica al file viene rilevata).
-- **Chiavi** (formato 2): una chiave dati casuale da 256 bit cifra l'archivio (AES-256-GCM). Questa chiave è a sua volta cifrata due volte: con la master password e con la chiave di recupero (scrypt N=2^16, r=8, p=1, salt casuale da 16 byte ciascuna). Né la master password né la chiave dati sono mai scritte su disco. Cambiando la master la chiave dati viene rigenerata, quindi una vecchia copia del file non apre i dati attuali.
+- **Chiavi** (formato 2): una chiave dati casuale da 256 bit cifra l'archivio (AES-256-GCM). Questa chiave è a sua volta cifrata due volte: con la master password e con la chiave di recupero (scrypt N=2^16, r=8, p=1, salt casuale da 16 byte ciascuna). Né la master password né la chiave dati sono mai scritte su disco. Cambiando la master la chiave dati viene rigenerata e vengono rinnovati anche la chiave di recupero e il segreto della passkey: nel contenuto cifrato di una vecchia copia ci sono quelli di allora, quindi chi ha la vecchia copia *e* la vecchia master li trova, e senza il rinnovo aprirebbe anche il file attuale.
 - **Recupero**: la chiave di recupero (150 bit casuali) si vede una volta alla creazione e poi solo reinserendo la master. Non si usa l'email: l'app non ha server e non si connette alla rete, quindi un reset via email non si può fare senza aggiungere un servizio esterno che dovrebbe conoscere i tuoi dati di accesso.
 - **Dati**: tutto resta in `%APPDATA%\Cassaforte`. Nessun account e nessuna connessione automatica: l'app va in rete soltanto per cercare aggiornamenti: quando premi «Cerca aggiornamenti» e, finché non lo disattivi in Impostazioni, una volta all'avvio, e per scaricare le icone dei siti salvati (disattivabile).
 - **Appunti**: le password copiate non entrano nella cronologia di Windows e vengono svuotate dopo 30 s, al blocco e all'uscita.
@@ -61,3 +61,24 @@ Apri una segnalazione privata su GitHub (Security > Report a vulnerability) oppu
 ## Aspetto (v1.7.0)
 
 - Solo grafica: nuovo stile in tema chiaro e scuro, senza modifiche a cifratura, formato dell'archivio o rete.
+
+## Revisione di sicurezza completa e Liquid Glass (v1.8.0)
+Corretti in questa versione:
+
+| Gravità | Problema | Correzione |
+|---|---|---|
+| Alta | Cambiare la master, togliere la passkey o rigenerare la chiave di recupero non revocava le credenziali vecchie: una vecchia copia del file, aperta con la vecchia master, mostrava la chiave di recupero e il segreto della passkey ancora validi, e il payload conteneva la chiave `mkek` della master | «Cambia master» e «Reimposta con la chiave di recupero» rinnovano chiave di recupero e passkey (nuovo sale, nuova firma di Windows Hello); `mkek` non è più nel contenuto cifrato; togliere la passkey chiede di nuovo la master; test dedicato |
+| Media | Salvataggi in contemporanea (rotazione in sfondo + interfaccia) potevano scrivere avvolgimenti della chiave nuova con dati della vecchia e poi cancellare il `.bak` | Un blocco unico (RLock) su ogni modifica e salvataggio, stato nuovo assegnato tutto insieme, file temporaneo con nome unico |
+| Media | Le icone dei siti venivano decodificate da Qt con ogni formato (PDF, SVG, TIFF...) dentro il processo che tiene l'archivio aperto | Solo PNG, ICO, JPEG, GIF riconosciuti dai primi byte, formato forzato; tolti dall'installer i decodificatori PDF, TIFF, WebP, TGA, ICNS, WBMP |
+| Media | L'esportazione CSV non chiedeva la master e non neutralizzava le formule (`=HYPERLINK(...)`) | Serve la master; i campi di testo che iniziano con `= + - @` ricevono un apice |
+| Bassa | La passkey restava orfana in Windows Hello se il salvataggio falliva | La credenziale viene eliminata |
+| Bassa | L'installer scaricato veniva controllato solo al download | SHA-256 ricalcolato subito prima di avviarlo; il parametro `allow_http` non apre più host qualsiasi |
+| Bassa | La pagina «Novità» si apriva senza controllo dell'indirizzo | Solo `https://github.com/...` |
+| Bassa | `settings.json` accettava valori fuori scala o di tipo sbagliato (blocco automatico a 0, ecc.) | Valori validati, quelli non validi si ignorano |
+
+Non corretto, da sapere:
+- **Aggiornamenti firmati**: l'impronta SHA-256 viene dallo stesso account GitHub che pubblica l'installer; se l'account fosse compromesso, un aggiornamento malevolo sarebbe accettato. Servirebbe una firma con una chiave tenuta offline (Ed25519) e il certificato Authenticode.
+- Copie shadow di Windows, OneDrive e la cronologia file possono conservare vecchie versioni dell'archivio anche dopo l'eliminazione del `.bak`.
+- Un attaccante che può scrivere sul disco può rimettere una vecchia copia dell'archivio senza che l'app se ne accorga (rollback).
+
+**Liquid Glass**: su Windows 11 con gli effetti di trasparenza attivi la finestra usa lo sfondo acrilico di Windows e le schede un bordo di luce; in caso contrario (Windows precedente, trasparenza disattivata) si usano le superfici opache di prima.

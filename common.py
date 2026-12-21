@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 APP_NAME = "Cassaforte"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 APP_AUTHOR = "Cesa028"
 APP_URL = "https://github.com/Cesa028/cassaforte"
 APPDATA = os.environ.get("CASSAFORTE_HOME") or os.path.join(
@@ -39,9 +39,26 @@ class Settings(dict):
         try:
             with open(CONFIG_PATH, encoding="utf-8") as f:
                 data = json.load(f)
-            self.update({k: v for k, v in data.items() if k in self.DEFAULTS})
+            for k, v in data.items():
+                if k in self.DEFAULTS and self._valid(k, v):       # valori fuori scala o di tipo sbagliato si ignorano
+                    self[k] = v
         except (OSError, ValueError):
             pass
+
+    @classmethod
+    def _valid(cls, k, v) -> bool:
+        d = cls.DEFAULTS[k]
+        if isinstance(d, bool) or isinstance(v, bool):
+            return isinstance(d, bool) and isinstance(v, bool)
+        if k == "autolock_min":
+            return v in tuple(m for m, _ in AUTOLOCK_CHOICES)
+        if k == "clip_clear_s":
+            return v in tuple(s for s, _ in CLIP_CHOICES)
+        if k == "gen_length":
+            return isinstance(v, int) and 8 <= v <= 64
+        if k == "theme":
+            return v in ("system", "dark", "light")
+        return isinstance(v, type(d))
 
     def save(self):
         try:

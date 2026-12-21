@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QFont, QGuiApplication, QPainter
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSlider, QVBoxLayout, QWidget)
 
@@ -29,6 +29,38 @@ def icon_button(icon, tip, color="text2"):
     b = button("", icon, "ghost", tip, color=color)
     b.setFixedSize(34, 34)
     return b
+
+
+class GlassFrame(QFrame):
+    """Scheda («card»). Con il vetro attivo aggiunge il bordo di luce: un anello sottile con riflessi sugli angoli
+    opposti (alto a sinistra e basso a destra) e un leggero bagliore interno."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.setObjectName("card")
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if not theme.GLASS:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
+        hi, lo = (0.34, 0.20) if theme.P.dark else (0.95, 0.70)
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0.0, QColor(255, 255, 255, int(255 * hi)))
+        g.setColorAt(0.22, QColor(255, 255, 255, 14))
+        g.setColorAt(0.78, QColor(255, 255, 255, 14))
+        g.setColorAt(1.0, QColor(255, 255, 255, int(255 * lo)))
+        if not theme.P.dark:
+            p.setPen(QPen(QColor(60, 60, 67, 22), 1))
+            p.drawRoundedRect(r, theme.R_LG, theme.R_LG)
+        p.setPen(QPen(g, 1.2))
+        p.drawRoundedRect(r, theme.R_LG, theme.R_LG)
+        glow = r.adjusted(1.6, 1.6, -1.6, -1.6)
+        p.setPen(QPen(QColor(255, 255, 255, 22 if theme.P.dark else 60), 2))
+        p.drawRoundedRect(glow, theme.R_LG - 1.6, theme.R_LG - 1.6)
+        p.end()
 
 
 _ACRONYMS = {"CVC", "PIN", "KEY6", "URL", "CSV", "SHA", "TPM"}
@@ -314,7 +346,10 @@ class BaseDialog(QDialog):
         self.setMinimumWidth(width)
         self.setModal(True)
         self.setWindowIcon(icons.app_icon())
+        if theme.GLASS:
+            self.setAttribute(Qt.WA_TranslucentBackground)
 
     def showEvent(self, e):
         super().showEvent(e)
         theme.titlebar(self)
+        theme.backdrop(self)

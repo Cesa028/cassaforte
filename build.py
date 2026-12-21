@@ -90,6 +90,15 @@ def pyinstaller(ico: Path, ver: Path):
     subprocess.run(args + [str(HERE / "Cassaforte.pyw")], check=True)
 
 
+def prune_qt(folder: Path):
+    """Toglie i decodificatori di immagini che l'app non usa (PDF, TIFF, WebP...; SVG resta, serve alle icone dell’interfaccia): meno superficie d'attacco."""
+    for name in ("qpdf", "qtiff", "qwebp", "qtga", "qicns", "qwbmp"):
+        for f in folder.rglob(f"imageformats/{name}.dll"):
+            f.unlink()
+    for f in folder.rglob("Qt6Pdf.dll"):
+        f.unlink()
+
+
 def main():
     iscc = find_iscc()
     if not iscc:
@@ -99,6 +108,7 @@ def main():
     make_icon(ico)
     make_version_file(ver)
     pyinstaller(ico, ver)
+    prune_qt(PYI / "Cassaforte")
     pkg = BUILD / "package"
     shutil.rmtree(pkg, ignore_errors=True)
     shutil.copytree(PYI / "Cassaforte", pkg)

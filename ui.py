@@ -27,7 +27,7 @@ from dialogs import (AboutDialog, AskPasswordDialog, CardDialog, ChangeMasterDia
 from theme import P, qcolor
 from vault import (CARD_TYPES, CorruptVault, Vault, VaultError, WrongPassword, card_last4, is_card, new_account,
                    new_entry)
-from widgets import (PasswordEdit, StrengthBar, Toast, button, clear_secret_clipboard, copy_secret, icon_button,
+from widgets import (GlassFrame, PasswordEdit, StrengthBar, Toast, button, clear_secret_clipboard, copy_secret, icon_button,
                      label, run_bg)
 
 AVATARS = ("#0071e3", "#5e5ce6", "#af52de", "#d6336c", "#c93400", "#248a3d", "#0a8aa8", "#6e6e73")
@@ -123,8 +123,7 @@ class LockPage(QWidget):
         outer.addStretch(1)
         row = QHBoxLayout()
         row.addStretch(1)
-        self.card = QFrame()
-        self.card.setObjectName("card")
+        self.card = GlassFrame()
         self.card.setFixedWidth(420)
         row.addWidget(self.card)
         row.addStretch(1)
@@ -529,8 +528,7 @@ class DetailPanel(QWidget):
 
     @staticmethod
     def _card(*rows):
-        f = QFrame()
-        f.setObjectName("card")
+        f = GlassFrame()
         v = QVBoxLayout(f)
         v.setContentsMargins(0, 4, 0, 4)
         v.setSpacing(0)
@@ -1043,10 +1041,19 @@ class MainPage(QWidget):
 # --------------------------------------------------------------------------- #
 # Finestra
 # --------------------------------------------------------------------------- #
+def _csv_safe(v: str) -> str:
+    """Un campo di testo che inizia con = + - @ sarebbe una formula in Excel: si neutralizza (non per le password)."""
+    v = str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
 class Window(QMainWindow):
     def __init__(self, app: QApplication, settings: Settings, vault: Vault):
         super().__init__()
         self.app, self.settings, self.vault = app, settings, vault
+        theme.GLASS = theme.detect_glass()
+        if theme.GLASS:
+            self.setAttribute(Qt.WA_TranslucentBackground)
         self._busy = False
         self._last_activity = time.monotonic()
         self.setWindowTitle(APP_NAME)
@@ -1107,6 +1114,10 @@ class Window(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         theme.titlebar(self)
+        if theme.GLASS and not theme.backdrop(self):
+            theme.GLASS = False          # Windows ha rifiutato l'effetto: si torna alle superfici opache
+            self.setAttribute(Qt.WA_TranslucentBackground, False)
+            self.restyle()
 
     def settings_changed(self):
         self._last_activity = time.monotonic()
@@ -1188,7 +1199,7 @@ class Window(QMainWindow):
             self._creating = False
             RecoveryKeyDialog(self, self, True).exec()
             QTimer.singleShot(200, self._offer_passkey)
-        elif self.vault.recovery_key is None and confirm(
+        elif self.vault.recovery_key is None and self.vault.has_master_key and confirm(
                 self, "Crea la chiave di recupero", "Questo archivio non ha ancora una chiave di recupero.", "Crea ora",
                 False, "Senza, se dimentichi la master password i dati non si possono recuperare."):
             self._make_recovery_key(True)
@@ -1225,6 +1236,8 @@ class Window(QMainWindow):
             if not confirm(parent, "Togli la passkey", "Togliere lo sblocco con passkey?", "Togli", True,
                            "Resterà solo la master password (e la chiave di recupero)."):
                 return False
+            if not AskPasswordDialog(parent, self.vault, "Per togliere la passkey serve di nuovo la master password.").exec():
+                return False
             info = self.vault.passkey_info()
             self.vault.disable_passkey()
             if info:
@@ -1248,7 +1261,13 @@ class Window(QMainWindow):
             return False
         finally:
             self.setEnabled(True)
-        self.vault.enable_passkey(cid, salt, secret)
+        try:
+            self.vault.enable_passkey(cid, salt, secret)
+        except Exception as exc:
+            passkey.forget(cid)                      # niente credenziali orfane in Windows Hello
+            log.error("attivazione passkey: %r", exc)
+            message(parent, "Passkey non attivata", "Non sono riuscito a salvare l'archivio.", str(exc), WARN)
+            return False
         self.toast.show_message("Passkey attivata. Da ora puoi sbloccare con Windows Hello.")
         return True
 
@@ -1512,10 +1531,10 @@ class Window(QMainWindow):
             self.toast.show_message(f"È disponibile Cassaforte {upd.version}.", "info", "Aggiorna",
                                     lambda: self.open_about(upd), 15000)
 
-    def apply_update(self, setup):
+    def apply_update(self, setup, sha256=None):
         """Chiude l'archivio e avvia l'installer scaricato e verificato; l'installer riapre l'app."""
         try:
-            updater.launch_installer(setup, updater.install_dir())
+            updater.launch_installer(setup, updater.install_dir(), sha256)
         except updater.UpdateError as exc:
             common.log.error("avvio aggiornamento: %s", exc)
             return False
@@ -1523,13 +1542,19 @@ class Window(QMainWindow):
         return True
 
     def change_master(self):
-        if ChangeMasterDialog(self, self.vault).exec():
-            self.toast.show_message("Master password cambiata.")
+        dlg = ChangeMasterDialog(self, self.vault)
+        if dlg.exec():
+            # cambiare la master rinnova anche la chiave di recupero: quella vecchia non vale più
+            RecoveryKeyDialog(self, self, True).exec()
+            self.toast.show_message("Master password cambiata."
+                                    + (" La passkey è stata tolta: riattivala dalle Impostazioni." if getattr(dlg, "passkey_dropped", False) else ""))
 
     # ---- dati ----
     def export_csv(self):
         if not confirm(self, "Esporta in CSV", "Il file CSV non è cifrato: chiunque lo trovi potrà leggere le tue password.",
                        "Esporta comunque", True, "Conservalo in un posto sicuro e cancellalo appena non ti serve."):
+            return
+        if not AskPasswordDialog(self, self.vault, "Per esportare tutte le password in chiaro serve di nuovo la master password.").exec():
             return
         path, _ = QFileDialog.getSaveFileName(self, "Esporta in CSV", "cassaforte-export.csv", "File CSV (*.csv)")
         if not path:
@@ -1543,8 +1568,8 @@ class Window(QMainWindow):
                         continue          # le carte non finiscono mai in un file non cifrato
                     for a in (e.get("accounts") or [{}]):
                         codes = " ".join(c["code"] for c in a.get("codes", []) if not c.get("used"))
-                        w.writerow([e["title"], e.get("url", ""), a.get("username", ""), a.get("password", ""),
-                                    e.get("notes", ""), e.get("category", ""), a.get("label", ""), codes])
+                        w.writerow([_csv_safe(e["title"]), _csv_safe(e.get("url", "")), a.get("username", ""), a.get("password", ""),
+                                    _csv_safe(e.get("notes", "")), _csv_safe(e.get("category", "")), _csv_safe(a.get("label", "")), codes])
         except OSError as exc:
             return message(self, "Esportazione non riuscita", "Non sono riuscito a scrivere il file.",
                            exc.strerror or str(exc), WARN)

@@ -59,7 +59,7 @@ def _host_ok(url: str, allow_http=False) -> bool:
     if p.scheme != "https" and not (allow_http and p.scheme == "http"):
         return False
     h = (p.hostname or "").lower()
-    return allow_http or h in ALLOWED_HOSTS
+    return h in ALLOWED_HOSTS or (allow_http and p.scheme == "http")
 
 
 class _SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -170,10 +170,23 @@ def can_write(folder: str | None) -> bool:
         return False
 
 
-def launch_installer(setup: str, target_dir: str):
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def launch_installer(setup: str, target_dir: str, sha256: str | None = None):
     """Avvia l'installer in silenzio sulla cartella dell'app; chiude l'app e la riapre a fine installazione."""
     if not re.fullmatch(r"Cassaforte-Setup-\d+\.\d+\.\d+\.exe", os.path.basename(setup)) or not os.path.isfile(setup):
         raise UpdateError("File di aggiornamento non valido.")
+    try:
+        if sha256 and not hmac.compare_digest(_sha256_file(setup), sha256):      # di nuovo, subito prima di avviarlo
+            raise UpdateError("Il file di aggiornamento è cambiato dopo il download: non lo avvio.")
+    except OSError as exc:
+        raise UpdateError("Non riesco a leggere l'aggiornamento (%s)." % (exc.strerror or exc)) from exc
     args = [setup, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", f"/DIR={target_dir}", "/RELAUNCH=1"]
     flags = getattr(subprocess, "DETACHED_PROCESS", 8) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
     try:

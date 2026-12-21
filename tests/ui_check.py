@@ -336,9 +336,21 @@ import ui as _ui2
 _csv = os.path.join(home, "esporta-carte.csv")
 _ui2.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (_csv, ""))
 _oc = _ui2.confirm; _ui2.confirm = lambda *a, **k: True
+_oa = _ui2.AskPasswordDialog
+class _NoPw:                                   # senza la master l'esportazione non parte
+    def __init__(self, *a, **k): pass
+    def exec(self): return 0
+_ui2.AskPasswordDialog = _NoPw
 win.export_csv()
+check("export CSV: senza la master non si scrive nulla", not os.path.exists(_csv))
+class _OkPw(_NoPw):
+    def exec(self): return 1
+_ui2.AskPasswordDialog = _OkPw
+win.export_csv()
+_ui2.AskPasswordDialog = _oa
 _ui2.confirm = _oc
 check("carte: l'esportazione CSV non contiene le carte", b"4111" not in open(_csv, "rb").read())
+check("export CSV: formule neutralizzate", _ui2._csv_safe("=1+1") == "'=1+1" and _ui2._csv_safe("normale") == "normale")
 os.remove(_csv)
 
 # 9b) passkey (Windows Hello finto: qui si prova il flusso dell'app, non il sistema operativo)
@@ -370,6 +382,7 @@ check("passkey: il segreto non è in chiaro su disco", _SECRET not in blob and b
 def _no_confirm(*a, **k): return True
 import ui as _ui
 _old_confirm = _ui.confirm; _ui.confirm = _no_confirm
+QTimer.singleShot(400, _fill_master)       # togliere la passkey chiede di nuovo la master
 check("passkey: si può togliere", win.toggle_passkey(win) and not win.passkey_enabled() and vault.passkey_info() is None)
 _ui.confirm = _old_confirm
 win.isActiveWindow = lambda: True
@@ -377,7 +390,7 @@ _ui.confirm = _no_confirm
 win._offer_passkey()
 check("passkey: proposta dopo la creazione attiva Windows Hello", win.passkey_enabled())
 _ui.confirm = lambda *a, **k: False
-win.vault.disable_passkey()
+win.vault.verify("nuova-master-lunga-99"); win.vault.disable_passkey()
 win._offer_passkey()
 check("passkey: se rifiuti non si attiva", not win.passkey_enabled())
 _ui.confirm = _old_confirm

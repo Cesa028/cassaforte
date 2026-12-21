@@ -13,7 +13,7 @@ import urllib.request
 from urllib.parse import urljoin, urlsplit
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImageReader
 
 from common import safe_url
 
@@ -93,10 +93,24 @@ def find_icon_urls(html: str, base: str) -> list[str]:
     return [u for _, _, u in found]
 
 
+_MAGIC = ((b"\x89PNG\r\n\x1a\n", b"png"), (b"\x00\x00\x01\x00", b"ico"), (b"\xff\xd8\xff", b"jpeg"), (b"GIF8", b"gif"))
+
+
 def to_png(data: bytes) -> bytes | None:
     """Decodifica l'immagine con Qt e la riduce a un PNG quadrato; None se non è un'immagine valida o è troppo piccola."""
-    img = QImage()
-    if not img.loadFromData(data) or img.width() < 16 or img.height() < 16:
+    # solo formati semplici, riconosciuti dai primi byte: PDF, SVG, TIFF e simili non passano per i decodificatori di Qt
+    fmt = next((n for m, n in _MAGIC if data.startswith(m)), None)
+    if fmt is None:
+        return None
+    reader = QImageReader()
+    buf0 = QBuffer()
+    buf0.setData(QByteArray(data))
+    buf0.open(QIODevice.ReadOnly)
+    reader.setDevice(buf0)
+    reader.setFormat(QByteArray(fmt))
+    reader.setDecideFormatFromContent(False)
+    img = reader.read()
+    if img.isNull() or img.width() < 16 or img.height() < 16:
         return None
     img = img.scaled(ICON_PX, ICON_PX, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     buf = QByteArray()

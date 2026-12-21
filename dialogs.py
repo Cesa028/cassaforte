@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 
+import base64
+import os
 import re
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
@@ -11,13 +13,14 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxL
 
 import common
 import icons
+import passkey
 import theme
 import updater
 from generator import generate
 from vault import CARD_TYPES, new_account, new_card
 from common import (APP_AUTHOR, APP_NAME, APP_URL, APP_VERSION, APPDATA, AUTOLOCK_CHOICES, CLIP_CHOICES,
                     DEFAULT_CATEGORIES, doc_path, open_path)
-from widgets import (BaseDialog, GeneratorPanel, PasswordEdit, StrengthBar, button, copy_secret, icon_button, label,
+from widgets import (BaseDialog, GeneratorPanel, GlassFrame, PasswordEdit, StrengthBar, button, copy_secret, icon_button, label,
                      run_bg)
 
 
@@ -72,13 +75,12 @@ def _footer(dlg, ok_text, ok_slot, danger=False):
     return row, ok
 
 
-class AccountEditor(QFrame):
+class AccountEditor(GlassFrame):
     """Editor di un account (sottovoce): etichetta, utente, password e codici di recupero."""
     remove_requested = Signal(object)
 
     def __init__(self, settings, account=None):
         super().__init__()
-        self.setObjectName("card")
         self.s = settings
         acc = account or new_account()
         self.account = acc
@@ -410,8 +412,7 @@ class RecoveryKeyDialog(BaseDialog):
         lay.addWidget(label("Se dimentichi la master password, questa chiave è l'unico modo per riaprire l'archivio. "
                             "Non è salvata in chiaro da nessuna parte: conservala fuori da questo computer (su carta, "
                             "su un altro dispositivo, in cassaforte).", "muted", True))
-        card = QFrame()
-        card.setObjectName("card")
+        card = GlassFrame()
         cl = QVBoxLayout(card)
         cl.setContentsMargins(16, 16, 16, 16)
         self.key = label("", "mono")
@@ -643,7 +644,20 @@ class ChangeMasterDialog(BaseDialog):
         def work():
             if not self.vault.verify(old):
                 return False
-            self.vault.change_master(new)
+            # la passkey si rinnova con un sale nuovo (Windows Hello chiede la conferma); se non va, si toglie
+            old_pk = dict(self.vault.passkey) if self.vault.passkey else None
+            fresh = None
+            if old_pk:
+                try:
+                    cid = base64.b64decode(old_pk["id"])
+                    salt = os.urandom(32)
+                    fresh = (cid, salt, passkey.get_secret(cid, salt))
+                except Exception:
+                    fresh = None
+            self.vault.change_master(new, fresh)
+            self.passkey_dropped = bool(old_pk) and fresh is None
+            if self.passkey_dropped:
+                passkey.forget(base64.b64decode(old_pk["id"]))
             return True
 
         run_bg(work, self._done, lambda exc: (self._err("Non è stato possibile salvare: " + str(exc))))
@@ -711,7 +725,7 @@ class UpdateBox(QFrame):
         self.cancel.clicked.connect(lambda: self.task and self.task.cancel())
         self.cancel.hide()
         self.notes = button("Novità", name="linkbtn")
-        self.notes.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.found.notes_url if self.found else updater.RELEASES_PAGE)))
+        self.notes.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._notes())))
         self.notes.hide()
         for w in (self.btn, self.notes, self.cancel):
             row.addWidget(w)
@@ -761,11 +775,23 @@ class UpdateBox(QFrame):
         self.btn.setEnabled(True)
         self._say(text or "Operazione non riuscita.", True)
 
+    def _notes(self) -> str:
+        """Pagina delle novità: solo https://github.com/..., altrimenti l'elenco delle release."""
+        from urllib.parse import urlsplit
+        url = self.found.notes_url if self.found else updater.RELEASES_PAGE
+        try:
+            u = urlsplit(url)
+            if u.scheme == "https" and u.hostname == "github.com":
+                return url
+        except ValueError:
+            pass
+        return updater.RELEASES_PAGE
+
     def _install(self):
         folder = updater.install_dir()
         if folder is None or not updater.can_write(folder):
             self._say("Da qui non posso aggiornare da solo: apro la pagina di GitHub per scaricare l'installer.", True)
-            QDesktopServices.openUrl(QUrl(self.found.notes_url))
+            QDesktopServices.openUrl(QUrl(self._notes()))
             return
         if not confirm(self, "Aggiorna Cassaforte", f"Scarico e installo la versione {self.found.version}.",
                        "Aggiorna e riavvia", False, "Cassaforte si chiude, si aggiorna e si riapre da sola: dovrai solo "
@@ -797,7 +823,7 @@ class UpdateBox(QFrame):
         self.bar.setRange(0, 0)
         self.cancel.hide()
         self._say("Scaricato e verificato. Avvio l'installazione…")
-        if not self.apply_update(path):
+        if not self.apply_update(path, self.found.sha256):
             self._dl_failed("Non sono riuscito ad avviare l'installer.")
 
 
@@ -842,7 +868,7 @@ class AboutDialog(BaseDialog):
         row.addStretch(1)
         lay.addLayout(row)
         lay.addSpacing(4)
-        lay.addWidget(UpdateBox(apply_update or (lambda _p: False), found))
+        lay.addWidget(UpdateBox(apply_update or (lambda *_a: False), found))
         lay.addSpacing(4)
         close = button("Chiudi", name="primary")
         close.setDefault(True)
@@ -861,8 +887,7 @@ class SettingsDialog(BaseDialog):
         lay.addWidget(label("Impostazioni", "h1"))
 
         def card(title):
-            f = QFrame()
-            f.setObjectName("card")
+            f = GlassFrame()
             v = QVBoxLayout(f)
             v.setContentsMargins(16, 14, 16, 14)
             v.setSpacing(10)

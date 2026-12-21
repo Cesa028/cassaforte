@@ -20,6 +20,8 @@ FONT_FAMILY = "'Segoe UI Variable Text', 'Segoe UI'"
 MONO_FAMILY = "'Cascadia Mono', Consolas"
 FS_BASE, FS_SMALL, FS_H2, FS_H1 = 10, 8.5, 11.5, 15    # corpi in pt
 
+GLASS = False       # vetro attivo (Windows 11 con effetti di trasparenza accesi): impostato da Window all'avvio
+
 THEMES = ("system", "dark", "light")
 THEME_LABELS = {"system": "Come il sistema", "dark": "Scuro", "light": "Chiaro"}
 
@@ -113,7 +115,9 @@ def qcolor(spec) -> QColor:
 
 def app_palette() -> QPalette:
     pal = QPalette()
-    for role, key in ((QPalette.Window, "bg"), (QPalette.Base, "field"), (QPalette.AlternateBase, "surf2"),
+    if GLASS:
+        pal.setColor(QPalette.Window, QColor(0, 0, 0, 0))
+    for role, key in (((QPalette.Window, "bg"),) if not GLASS else ()) + ((QPalette.Base, "field"), (QPalette.AlternateBase, "surf2"),
                       (QPalette.Button, "surf2"), (QPalette.ToolTipBase, "surf2"), (QPalette.WindowText, "text"),
                       (QPalette.Text, "text"), (QPalette.ButtonText, "text"), (QPalette.ToolTipText, "text"),
                       (QPalette.Highlight, "accent"), (QPalette.HighlightedText, "on_accent"),
@@ -122,6 +126,38 @@ def app_palette() -> QPalette:
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
         pal.setColor(QPalette.Disabled, role, qcolor(P.dim))
     return pal
+
+
+def detect_glass() -> bool:
+    """Vero su Windows 11 (build 22621+) con gli «effetti di trasparenza» accesi, e non con la piattaforma offscreen."""
+    if os.name != "nt" or os.environ.get("CASSAFORTE_NO_GLASS"):
+        return False
+    try:
+        import sys
+        import winreg
+        if QGuiApplication.platformName() != "windows" or sys.getwindowsversion().build < 22621:
+            return False
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return bool(winreg.QueryValueEx(k, "EnableTransparency")[0])
+    except Exception:
+        return False
+
+
+class _Margins(ctypes.Structure):
+    _fields_ = [("l", ctypes.c_int), ("r", ctypes.c_int), ("t", ctypes.c_int), ("b", ctypes.c_int)]
+
+
+def backdrop(widget) -> bool:
+    """Sfondo acrilico (sfocatura di ciò che sta dietro) dietro tutta la finestra. Falso se Windows rifiuta."""
+    if not GLASS:
+        return False
+    try:
+        hwnd = int(widget.winId())
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(_Margins(-1, -1, -1, -1)))
+        return dwm.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(ctypes.c_int(3)), 4) == 0   # DWMSBT_TRANSIENTWINDOW
+    except Exception:
+        return False
 
 
 def titlebar(widget):
@@ -141,10 +177,22 @@ def titlebar(widget):
 # --------------------------------------------------------------------------- #
 # Foglio di stile
 # --------------------------------------------------------------------------- #
+def _tint(spec: str, a: float) -> str:
+    c = QColor(spec)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{a})"
+
+
 def stylesheet(asset_dir: str) -> str:
+    g = GLASS
+    win_bg = _tint(P.bg, 0.28 if P.dark else 0.62) if g else P.bg
+    side_bg = _tint(P.side, 0.42 if P.dark else 0.66) if g else P.side
+    col_bg = _tint(P.col, 0.50 if P.dark else 0.74) if g else P.col
+    card_bg = _tint(P.surf, 0.60 if P.dark else 0.78) if g else P.surf
+    card_bd = "none" if g else f"1px solid {P.hair}"
+    toast_bg = _tint(P.toast_bg, 0.86) if g else P.toast_bg
     return f"""
 * {{ font-family: {FONT_FAMILY}; font-size: {FS_BASE}pt; color: {P.text}; }}
-QMainWindow, QDialog {{ background: {P.bg}; }}
+QMainWindow, QDialog {{ background: {win_bg}; }}
 QWidget#panel {{ background: {P.surf}; }}
 QWidget#header {{ background: {P.bg}; border-bottom: 1px solid {P.hair}; }}
 QWidget#footer {{ background: {P.surf}; border-top: 1px solid {P.hair}; }}
@@ -236,8 +284,8 @@ QSplitter::handle {{ background: {P.hair}; }}
 QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QFrame#sep {{ background: {P.hair}; max-height: 1px; min-height: 1px; border: none; }}
-QFrame#card {{ background: {P.surf}; border: 1px solid {P.hair}; border-radius: {R_LG}px; }}
-QLabel#toast {{ background: {P.toast_bg}; border: 1px solid {P.hair}; border-radius: 22px;
+QFrame#card {{ background: {card_bg}; border: {card_bd}; border-radius: {R_LG}px; }}
+QLabel#toast {{ background: {toast_bg}; border: 1px solid {P.hair}; border-radius: 22px;
                 padding: 10px 18px; color: {P.text}; }}
 QPlainTextEdit {{ background: {P.fill}; border: 2px solid transparent; border-radius: {R_SM}px; padding: 5px 9px;
     selection-background-color: {P.accent}; selection-color: {P.on_accent}; }}
@@ -258,12 +306,12 @@ QLabel#mono_used {{ font-family: {MONO_FAMILY}; font-size: 11pt; color: {P.dim};
 QLabel#err {{ color: {P.err}; }}
 QLabel#ok {{ color: {P.ok}; }}
 QListWidget#entries::item {{ border: none; }}
-QWidget#sidebar {{ background: {P.side}; border-right: 1px solid {P.hair}; }}
-QWidget#listcol {{ background: {P.col}; border-right: 1px solid {P.hair}; }}
-QFrame#toastbox {{ background: {P.toast_bg}; border: 1px solid {P.hair}; border-radius: 22px; }}
+QWidget#sidebar {{ background: {side_bg}; border-right: 1px solid {P.hair}; }}
+QWidget#listcol {{ background: {col_bg}; border-right: 1px solid {P.hair}; }}
+QFrame#toastbox {{ background: {toast_bg}; border: 1px solid {P.hair}; border-radius: 22px; }}
 QFrame#toastbox QLabel {{ background: transparent; }}
 QToolButton {{ background: transparent; border: none; }}
-QMessageBox {{ background: {P.bg}; }}
+QMessageBox {{ background: {win_bg}; }}
 """
 
 
