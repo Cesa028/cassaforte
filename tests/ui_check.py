@@ -355,6 +355,7 @@ os.remove(_csv)
 
 # 9b) passkey (Windows Hello finto: qui si prova il flusso dell'app, non il sistema operativo)
 import passkey as pk
+pk.exists = lambda cred_id: True
 _SECRET = os.urandom(32)
 pk.available = lambda: True
 pk.create = lambda salt: (b"cred-id-test", _SECRET)
@@ -371,6 +372,11 @@ win.lock()
 win._show_lock()
 check("passkey: il pulsante compare nella schermata di blocco", not lp.pk.isHidden())
 shot(win, "22-blocco-passkey")
+pk.exists = lambda cred_id: False           # archivio arrivato da un altro PC: la sua passkey qui non serve
+win._show_lock()
+check("passkey di un altro PC: niente pulsante", lp.pk.isHidden())
+pk.exists = lambda cred_id: True
+win._show_lock()
 win.isActiveWindow = lambda: True
 win._auto_passkey()
 check("passkey: all'apertura parte da sola", wait(lambda: vault.unlocked and len(vault.entries) == before + 2))

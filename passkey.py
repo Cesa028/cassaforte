@@ -134,6 +134,17 @@ def get_secret(cred_id: bytes, salt: bytes) -> bytes:
     return _secret(sig, salt)
 
 
+def exists(cred_id: bytes) -> bool:
+    """False solo se Windows dice che la chiave non è di questo computer (es. archivio arrivato da un altro PC)."""
+    try:
+        from winrt.windows.security.credentials import KeyCredentialManager
+        res = _run(_aw(KeyCredentialManager.open_async(cred_id.decode())))
+        return "NOT_FOUND" not in getattr(res.status, "name", str(res.status)).upper()
+    except Exception as exc:
+        _log(exc)
+        return True
+
+
 def forget(cred_id: bytes):
     """Cancella la chiave da Windows Hello (se non c'è più, nessun problema)."""
     try:

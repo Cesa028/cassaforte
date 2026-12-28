@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import re
+import time
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -150,8 +151,11 @@ class AccountEditor(GlassFrame):
             if c and c not in seen:
                 seen.add(c)
                 codes.append(dict(code=c, used=c in self._used))     # lo stato "usato" resta se il codice è lo stesso
-        return dict(id=self.account["id"], label=self.label.text().strip(), username=self.user.text().strip(),
-                    password=self.pw.text(), codes=codes)
+        out = {**self.account, "label": self.label.text().strip(), "username": self.user.text().strip(),
+               "password": self.pw.text(), "codes": codes}
+        if any(out[k] != self.account.get(k, "") for k in ("username", "password")):
+            out["changed"] = time.time()
+        return out
 
 
 class EntryDialog(BaseDialog):
@@ -962,6 +966,9 @@ class SettingsDialog(BaseDialog):
             r.addWidget(bt)
         r.addStretch(1)
         c.addLayout(r)
+        tr = button("Trasferisci tra dispositivi…", "refresh", tip="Invia o ricevi l'archivio da un altro PC o telefono nella stessa rete")
+        tr.clicked.connect(lambda: window.open_transfer(self))
+        c.addWidget(tr, 0, Qt.AlignLeft)
         op = button("Apri cartella dei dati", "folder", name="linkbtn")
         op.clicked.connect(lambda: open_path(APPDATA))
         c.addWidget(op, 0, Qt.AlignLeft)

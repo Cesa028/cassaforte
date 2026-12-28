@@ -73,6 +73,22 @@ def _check_kdf(kdf: dict):
     return n, r, p, salt
 
 
+def check_file(data: bytes) -> dict:
+    """Controlla (senza password) che i byte siano un archivio di formato 2 ben formato. Per l'archivio ricevuto da un altro dispositivo."""
+    try:
+        doc = json.loads(data.decode("utf-8"))
+        if doc["format"] != FORMAT:
+            raise CorruptVault("Versione del file non supportata.")
+        for w in (doc["wraps"]["master"], doc["wraps"].get("recovery")):
+            if w:
+                _check_kdf(w["kdf"])
+                base64.b64decode(w["nonce"]), base64.b64decode(w["data"])
+        base64.b64decode(doc["nonce"]), base64.b64decode(doc["data"])
+        return doc
+    except (KeyError, ValueError, TypeError, AttributeError, binascii.Error) as exc:
+        raise CorruptVault("Il file dell'archivio è illeggibile o danneggiato.") from exc
+
+
 def generate_recovery_key() -> str:
     """30 caratteri base32 (150 bit) in 6 gruppi da 5: ABCDE-FGHIJ-..."""
     return "-".join("".join(secrets.choice(RK_ALPHABET) for _ in range(5)) for _ in range(6))
@@ -83,7 +99,8 @@ def normalize_recovery_key(text: str) -> str:
 
 
 def new_account(**kw) -> dict:
-    """Un account (sottovoce) di un sito: etichetta, credenziali e codici di recupero [{code, used}]."""
+    """Un account (sottovoce) di un sito: etichetta, credenziali e codici di recupero [{code, used}].
+    `changed` (facoltativo) = quando sono cambiati utente o password: decide chi vince quando si uniscono due archivi."""
     a = dict(id=uuid.uuid4().hex, label="", username="", password="", codes=[])
     a.update(kw)
     return a
@@ -177,6 +194,11 @@ class Vault:
     @property
     def backup_path(self) -> str:
         return self.path + ".bak"
+
+    @property
+    def replaced_path(self) -> str:
+        """L'archivio sostituito dall'ultimo trasferimento (cifrato come l'originale)."""
+        return self.path + ".replaced"
 
     @property
     def unlocked(self) -> bool:
@@ -416,11 +438,14 @@ class Vault:
             wraps["passkey"] = self._pwrap
         doc = dict(format=FORMAT, app="cassaforte", wraps=wraps, nonce=_b64(nonce),
                    data=_b64(AESGCM(self._dk).encrypt(nonce, plain, AAD_DATA)))
+        self._write(json.dumps(doc).encode("utf-8"))
+
+    def _write(self, data: bytes):
         folder = os.path.dirname(os.path.abspath(self.path))
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".cassaforte-", suffix=".tmp")      # nome unico: niente scritture sovrapposte
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(json.dumps(doc))
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
             if os.path.isfile(self.path):
@@ -432,6 +457,108 @@ class Vault:
             except OSError:
                 pass
             raise
+
+    # ---- trasferimento tra dispositivi ----
+    @_locked
+    def file_bytes(self) -> bytes:
+        """L'archivio così com'è su disco (cifrato), da inviare a un altro dispositivo."""
+        with open(self.path, "rb") as f:
+            return f.read()
+
+    def _open_with_current_keys(self, doc: dict):
+        """(chiave dati, contenuto) se l'archivio ricevuto ha la stessa master di quello aperto qui, altrimenti None."""
+        m = doc["wraps"]["master"]
+        keys = [self._dk]                                  # stessa chiave dati = nessun cambio di master nel frattempo
+        if self._mkek is not None and self._mkdf and _check_kdf(m["kdf"]) == _check_kdf(self._mkdf):
+            try:
+                keys.append(AESGCM(self._mkek).decrypt(base64.b64decode(m["nonce"]), base64.b64decode(m["data"]), AAD_MASTER))
+            except (InvalidTag, ValueError):
+                pass
+        for dk in keys:
+            try:
+                return dk, self._load_payload(doc, dk)
+            except CorruptVault:
+                continue
+        return None
+
+    @_locked
+    def replace_with(self, data: bytes) -> bool:
+        """Mette l'archivio ricevuto al posto di questo; quello vecchio resta in `replaced_path`.
+        True se resta aperto (stessa master password), False se va sbloccato con la master dell'archivio ricevuto."""
+        doc = check_file(data)
+        opened = self._open_with_current_keys(doc) if self.unlocked else None
+        if self.exists:
+            shutil.copy2(self.path, self.replaced_path)
+        self._write(data)
+        if opened is None:
+            self.lock()
+            return False
+        dk, (entries, rk, icons, pk) = opened
+        self.entries, self.recovery_key, self.icons, self.passkey, self._dk = entries, rk, icons, pk, dk
+        self._mkdf, self._mwrap = dict(doc["wraps"]["master"]["kdf"]), doc["wraps"]["master"]
+        self._rwrap, self._pwrap = doc["wraps"].get("recovery"), doc["wraps"].get("passkey") if pk else None
+        changed = any([migrate(e) for e in self.entries])
+        if pk and not self._pwrap:                         # Android conserva la passkey nel contenuto ma non la riavvolge
+            self._pwrap = self._wrap_passkey(dk, pk)
+            changed = True
+        if changed:
+            self.save()
+        return True
+
+    def _open_with_master(self, doc: dict, master: str):
+        """Contenuto dell'archivio ricevuto, aperto con la SUA master password."""
+        m = doc["wraps"]["master"]
+        n, r, p, salt = _check_kdf(m["kdf"])
+        try:
+            dk = AESGCM(_derive(master, salt, n, r, p)).decrypt(base64.b64decode(m["nonce"]), base64.b64decode(m["data"]), AAD_MASTER)
+        except InvalidTag as exc:
+            raise WrongPassword("Master password errata.") from exc
+        return self._load_payload(doc, dk)
+
+    @_locked
+    def merge_with(self, data: bytes, master: str | None = None):
+        """Aggiunge a questo archivio ciò che manca da quello ricevuto e aggiorna le password cambiate dopo (merge.py).
+        (aggiunte, aggiornate), oppure None se per leggerlo serve la sua master password. Master password, chiave di
+        recupero e passkey restano quelle di qui; l'archivio com'era prima resta in `replaced_path`."""
+        from merge import merge_entries
+        if not self.unlocked:
+            raise VaultError("Archivio bloccato.")
+        doc = check_file(data)
+        if master is not None:
+            entries, _, icons, _ = self._open_with_master(doc, master)
+        else:
+            opened = self._open_with_current_keys(doc)
+            if opened is None:
+                return None
+            entries, _, icons, _ = opened[1]
+        try:
+            for e in entries:
+                migrate(e)
+            merged, added, updated = merge_entries(self.entries, entries)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise CorruptVault("Il contenuto dell'archivio ricevuto è danneggiato.") from exc
+        if not added and not updated:
+            return 0, 0
+        shutil.copy2(self.path, self.replaced_path)
+        old = self.entries, self.icons
+        self.entries = merged
+        self.icons = {**icons, **{k: v for k, v in self.icons.items() if k not in icons or (isinstance(v, dict) and v.get("png"))}}
+        try:
+            self.save()
+        except BaseException:
+            self.entries, self.icons = old
+            raise
+        return added, updated
+
+    @_locked
+    def restore_replaced(self):
+        """Rimette l'archivio che c'era prima dell'ultimo trasferimento."""
+        with open(self.replaced_path, "rb") as f:
+            data = f.read()
+        check_file(data)
+        self._write(data)
+        self.lock()
+        os.remove(self.replaced_path)
 
     # ---- passkey ----
     def passkey_info(self):
@@ -506,6 +633,8 @@ class Vault:
 
     @_locked
     def update(self, e: dict):
+        for a in e.get("accounts", ()):                # stella, note e codici non devono far sembrare nuova una password vecchia
+            a.setdefault("changed", e["modified"])
         e["modified"] = time.time()
         self.save()
 

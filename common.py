@@ -91,6 +91,17 @@ def safe_url(url: str):
     return u
 
 
+def host_key(url) -> str | None:
+    """Nome di dominio usato come chiave (minuscolo, senza «www.»), oppure None se l'indirizzo non è un sito web valido."""
+    from urllib.parse import urlsplit
+    u = safe_url(url or "")
+    h = urlsplit(u).hostname if u else None
+    if not h:
+        return None
+    h = h.lower()
+    return h[4:] if h.startswith("www.") else h
+
+
 def open_path(path):
     if path and os.path.exists(path):
         os.startfile(os.path.abspath(path))

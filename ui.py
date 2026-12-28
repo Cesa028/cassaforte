@@ -27,6 +27,7 @@ from dialogs import (AboutDialog, AskPasswordDialog, CardDialog, ChangeMasterDia
 from theme import P, qcolor
 from vault import (CARD_TYPES, CorruptVault, Vault, VaultError, WrongPassword, card_last4, is_card, new_account,
                    new_entry)
+from transfer_ui import TransferDialog
 from widgets import (GlassFrame, PasswordEdit, StrengthBar, Toast, button, clear_secret_clipboard, copy_secret, icon_button,
                      label, run_bg)
 
@@ -116,6 +117,8 @@ class LockPage(QWidget):
     restore_requested = Signal()
     forgot_requested = Signal()
     passkey_requested = Signal()
+    transfer_requested = Signal()
+    replaced_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -156,7 +159,10 @@ class LockPage(QWidget):
         self.forgot = button("Password dimenticata?", name="linkbtn")
         self.pk = button("Sblocca con la passkey", "key")
         self.pk.hide()
-        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.pk, self.restore, self.forgot):
+        self.receive = button("Hai già Cassaforte? Ricevi l'archivio da un altro dispositivo", name="linkbtn")
+        self.replaced = button("Ripristina l'archivio sostituito", "undo", name="linkbtn")
+        for w in (self.pw, self.rep, self.bar, self.ack, self.hint, self.error, self.go, self.pk, self.restore, self.forgot,
+                  self.receive, self.replaced):
             lay.addWidget(w)
         self.restore.hide()
         self.pw.textChanged.connect(self._validate)
@@ -169,14 +175,18 @@ class LockPage(QWidget):
         self.restore.clicked.connect(self.restore_requested)
         self.forgot.clicked.connect(self.forgot_requested)
         self.pk.clicked.connect(self.passkey_requested)
+        self.receive.clicked.connect(self.transfer_requested)
+        self.replaced.clicked.connect(self.replaced_requested)
         self.mode = "unlock"
         self.set_mode("unlock")
 
-    def set_mode(self, mode, can_recover=False, has_passkey=False):
+    def set_mode(self, mode, can_recover=False, has_passkey=False, has_replaced=False):
         self.mode = mode
         create = mode == "create"
         self.pk.setVisible(not create and has_passkey)
         self.forgot.setVisible(not create and can_recover)
+        self.receive.setVisible(create)
+        self.replaced.setVisible(not create and has_replaced)
         self.title.setText("Crea la tua cassaforte" if create else "Archivio bloccato")
         self.sub.setText("Scegli una master password: è l'unica che dovrai ricordare. Se la dimentichi, i dati "
                          "non si possono recuperare." if create else "Inserisci la master password per aprire le tue password.")
@@ -224,7 +234,7 @@ class LockPage(QWidget):
         self.submitted.emit(self.pw.text())
 
     def set_busy(self, busy):
-        for w in (self.pw, self.rep, self.ack):
+        for w in (self.pw, self.rep, self.ack, self.receive, self.replaced):
             w.setEnabled(not busy)
         self.pk.setEnabled(not busy)
         if busy:
@@ -1074,6 +1084,8 @@ class Window(QMainWindow):
         self.lockpage.restore_requested.connect(self._restore_backup)
         self.lockpage.forgot_requested.connect(self._forgot)
         self.lockpage.passkey_requested.connect(self._unlock_passkey)
+        self.lockpage.transfer_requested.connect(self.open_transfer)
+        self.lockpage.replaced_requested.connect(self._restore_replaced)
         self._creating = False
 
         for seq, fn in (("Ctrl+N", self.main.new_menu), ("Ctrl+F", self._focus_search), ("Ctrl+L", self.lock),
@@ -1124,9 +1136,11 @@ class Window(QMainWindow):
 
     # ---- blocco / sblocco ----
     def _show_lock(self):
+        info = self.vault.passkey_info() if self.vault.exists else None
         self.lockpage.set_mode("unlock" if self.vault.exists else "create",
                                self.vault.exists and self.vault.has_recovery_wrap(),
-                               self.vault.exists and self.vault.passkey_info() is not None and passkey.available())
+                               info is not None and passkey.available() and passkey.exists(info[0]),
+                               os.path.isfile(self.vault.replaced_path))
         self.stack.setCurrentWidget(self.lockpage)
 
     def _submit(self, master):
@@ -1548,6 +1562,47 @@ class Window(QMainWindow):
             RecoveryKeyDialog(self, self, True).exec()
             self.toast.show_message("Master password cambiata."
                                     + (" La passkey è stata tolta: riattivala dalle Impostazioni." if getattr(dlg, "passkey_dropped", False) else ""))
+
+    # ---- trasferimento tra dispositivi ----
+    def open_transfer(self, parent=None):
+        if self._busy or not (self.vault.unlocked or not self.vault.exists):
+            return
+        TransferDialog(parent if isinstance(parent, QWidget) else self, self).exec()
+
+    def transfer_applied(self, peer, result="replaced"):
+        """L'archivio è già cambiato: aggiorna la finestra. `result` = "replaced", oppure (aggiunte, aggiornate) se è stato unito."""
+        if result == (0, 0):
+            return self.toast.show_message(f"Nessuna novità da {peer}: hai già tutto.", "info")
+        if result != "replaced" and not self.vault.unlocked:
+            return                                     # unito e bloccato nel frattempo: si vedrà al prossimo sblocco
+        self._icon_pm.clear()
+        if self._icon_task is not None:
+            self._icon_task.requestInterruption()
+        self.main.clear()
+        if self.vault.unlocked:
+            self.main.load()
+            if result == "replaced":
+                self.toast.show_message(f"Archivio aggiornato da {peer}.")
+            else:
+                self.toast.show_message(f"Novità da {peer}: aggiunte {result[0]}, aggiornate {result[1]}.", ms=9000)
+            return
+        for d in self.app.topLevelWidgets():
+            if d is not self and d.isVisible() and hasattr(d, "reject"):
+                d.reject()
+        self._show_lock()
+        self.toast.show_message(f"Archivio ricevuto da {peer}. Aprilo con la sua master password.", ms=9000)
+
+    def _restore_replaced(self):
+        if not confirm(self, "Ripristina l'archivio sostituito", "Rimettere l'archivio che c'era prima dell'ultimo trasferimento?",
+                       "Ripristina", True, "Quello attuale viene sostituito. Servirà la master password di quello ripristinato."):
+            return
+        try:
+            self.vault.restore_replaced()
+        except (OSError, VaultError) as exc:
+            log.error("ripristino archivio sostituito: %r", exc)
+            return self.lockpage.show_error("Non sono riuscito a ripristinare l'archivio.")
+        self._show_lock()
+        self.toast.show_message("Archivio ripristinato. Inserisci la sua master password.", "info")
 
     # ---- dati ----
     def export_csv(self):

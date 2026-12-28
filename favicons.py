@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QImageReader
 
-from common import safe_url
+from common import host_key, safe_url  # noqa: F401 - host_key si usa anche da qui
 
 ICON_PX = 64
 MAX_HTML = 300_000
@@ -23,16 +23,6 @@ MAX_IMAGE = 500_000
 USER_AGENT = "Mozilla/5.0 (compatible; Cassaforte-icons)"
 _LINK = re.compile(r"<link\b[^>]*>", re.I)
 _ATTR = re.compile(r"""([a-zA-Z-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
-
-
-def host_key(url) -> str | None:
-    """Nome di dominio usato come chiave (minuscolo, senza «www.»), oppure None se l'indirizzo non è un sito web valido."""
-    u = safe_url(url or "")
-    h = urlsplit(u).hostname if u else None
-    if not h:
-        return None
-    h = h.lower()
-    return h[4:] if h.startswith("www.") else h
 
 
 def is_public_host(host: str) -> bool:
