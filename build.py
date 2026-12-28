@@ -124,6 +124,7 @@ def main():
     for p in (HERE / "installer").iterdir():
         shutil.copy2(p, src / "installer" / p.name)
     shutil.copytree(HERE / "licenses", src / "licenses")
+    shutil.copytree(HERE / "docs", src / "docs")
     subprocess.run([iscc, f"/DAppVersion={APP_VERSION}", f"/DSrcDir={pkg}", "/Qp",
                     str(HERE / "installer" / "Cassaforte.iss")], check=True)
     setup = DIST / f"Cassaforte-Setup-{APP_VERSION}.exe"

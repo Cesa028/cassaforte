@@ -83,7 +83,7 @@ Non corretto, da sapere:
 
 **Liquid Glass**: su Windows 11 con gli effetti di trasparenza attivi la finestra usa lo sfondo acrilico di Windows e le schede un bordo di luce; in caso contrario (Windows precedente, trasparenza disattivata) si usano le superfici opache di prima.
 
-## Trasferimento tra dispositivi
+## Trasferimento tra dispositivi (v1.9.0)
 
 - Il dispositivo si annuncia in rete e accetta collegamenti **solo mentre la schermata «Trasferisci tra dispositivi» è aperta**, e solo da indirizzi della rete locale. In quel momento chi è nella stessa rete vede il nome del dispositivo e se ha un archivio.
 - Chiavi usa e getta (ECDH P-384) e AES-256-GCM. Il codice a 6 cifre uguale sui due schermi esclude che qualcuno sia in mezzo: **se è diverso, annulla**. Senza la conferma su tutti e due i dispositivi non parte niente.

@@ -9,7 +9,7 @@ Gestore di password per Windows: semplice, cifrato e **solo sul tuo computer** (
 - Copia con **svuotamento automatico degli appunti** (30 s di default) ed esclusione dalla cronologia di Windows.
 - **Blocco automatico** per inattività e quando riduci la finestra a icona.
 - Importa/esporta CSV (formato compatibile con i principali browser), backup dell'archivio, copia di sicurezza automatica.
-- **Trasferisci tra dispositivi** (Impostazioni › Dati): apri la stessa schermata sull'altro PC o [telefono](https://github.com/Cesa028/cassaforte-android) nella stessa rete, scegli il dispositivo e conferma lo stesso codice su tutti e due. Chi riceve decide se **aggiungere solo le novità** (tra due password diverse resta la più recente) o **sostituire tutto**.
+- **Trasferisci tra dispositivi** (dalla 1.9.0, Impostazioni › Dati): apri la stessa schermata sull'altro PC o [telefono](https://github.com/Cesa028/cassaforte-android) nella stessa rete, scegli il dispositivo e conferma lo stesso codice su tutti e due. Chi riceve decide se **aggiungere solo le novità** (tra due password diverse resta la più recente) o **sostituire tutto**.
 - Tema chiaro/scuro (segue il sistema), tastiera completa.
 
 ## Scorciatoie
